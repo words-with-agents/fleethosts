@@ -48,12 +48,14 @@
     "typecheck": "tsrs --noEmit",
     "test": "vp test",
     "publint": "publint",
-    "check": "vp check && pnpm typecheck",
+    "check": "vp check && pnpm typecheck && pnpm lint:words",
     "ready": "vp fmt && pnpm build && pnpm check && pnpm test",
-    "prepare": "vp config"
+    "prepare": "vp config",
+    "lint:words": "glosslint check README.md docs/content"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "glosslint": "catalog:",
     "publint": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
