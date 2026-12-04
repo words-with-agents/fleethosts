@@ -3,8 +3,9 @@
   "workspaces": {
     ".": {
       // The three package entries in vite.config.ts (pack.entry); tests load the built package too.
-      "entry": ["src/index.ts", "src/exec.ts", "src/places.ts", "test/**/*.test.ts"],
-      "project": ["src/**/*.ts", "test/**/*.ts"],
+      // A `!` marks what `knip --production` uses.
+      "entry": ["src/index.ts!", "src/exec.ts!", "src/places.ts!", "test/**/*.test.ts"],
+      "project": ["src/**/*.ts!", "test/**/*.ts"],
     },
     "docs": {
       // Loaded by Nuxt and ViteHub by folder convention, which knip does not follow:
