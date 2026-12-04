@@ -1,11 +1,11 @@
 ---
 title: JavaScript API
-description: "Reference for fleethosts' three entries: fleethosts, fleethosts/exec and fleethosts/places, with every function and type."
+description: "Reference for fleethosts' four entries: fleethosts, fleethosts/exec, fleethosts/places and fleethosts/hash, with every function and type."
 navigation.order: 1
 icon: i-lucide-braces
 ---
 
-fleethosts has three entries. Every function that reads or writes a program's files takes a [`Places`](#places) first.
+fleethosts has four entries. Every function that reads or writes a program's files takes a [`Places`](#places) first.
 
 ## fleethosts
 
@@ -366,3 +366,13 @@ function placePaths(source: Places | (() => Places)): {
 ```
 
 Paths in a program's folders. `config()` is `<config>/config.json`; the rest sit in `state`, such as `hosts()` at `<state>/hosts.json` and `lock()` at `<state>/sync.lock`.
+
+## fleethosts/hash
+
+### sha256
+
+```ts
+function sha256(data: string | Uint8Array): string
+```
+
+The SHA-256 of `data` as lowercase hex. `recordedHosts` uses it to tell which `places.config` wrote the fleet. It is its own entry so a program that never hashes loads neither it nor the hosts code, and it loads `node:crypto` on first use.
