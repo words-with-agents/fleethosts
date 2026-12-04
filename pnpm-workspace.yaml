@@ -1,15 +1,24 @@
 packages:
   - .
+  - docs
+
+minimumReleaseAgeExclude:
+  # The docs site (docs/) runs on ViteHub 0.7.0, released on 2026-12-02.
+  - "vite-hub"
+  - "@vite-hub/*"
+  # vite-doctor checks the docs app (docs/check:doctor); words-with-agents publishes it.
+  - vite-doctor@0.3.1
 
 catalogMode: prefer
 
 catalog:
   "@types/node": ^26.6.6
   publint: ^0.3.25
-  tsdown: ^0.23.7
   tsrs: 0.20.1-ts7.1.0-beta
   typescript: ^7.0.2
   vite-plus: ^1.4.0
 
 allowBuilds:
-  esbuild: false
+  esbuild: true
+  vue-demi: true
+  workerd: true

@@ -1,6 +1,6 @@
 # fleethosts
 
-fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh://` URLs and Tailscale `tag:` entries), asks Tailscale for its peers, resolves entries to ssh targets (`resolveHosts`), runs a command on each (`runOnHosts`), and keeps the fleet a program last saw in `<state>/hosts.json` (`recordHosts`, `recordedHosts`). It also holds the process and naming layer other packages build on: `exec` and `places`.
+fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh://` URLs and Tailscale `tag:` entries), asks Tailscale for its peers, resolves entries to ssh targets (`resolveHosts`), runs a command on each (`runOnHosts`), and keeps the fleet a program last saw in `<state>/hosts.json` (`recordHosts`, `recordedHosts`). It also holds the process and naming layer other packages build on: `exec` and `places`. `docs/` is the docs site (fleethosts.loadsheet.dev), a separate Nuxt app on ViteHub Docs.
 
 ## Entries
 
@@ -8,7 +8,7 @@ fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh:/
 - `fleethosts/exec` (`src/exec.ts`): `exec`, `withExecSignal`, `stopAll`, `git`, and `program`/`notInstalled` from `src/program.ts`.
 - `fleethosts/places` (`src/places.ts`): `Places`, `standardPlaces`, `placePaths`, `envName`, `installedStateDir`.
 
-`src/json.ts` is private: no entry exports it. A new subpath export needs `exports` in `package.json` and `entry` in `tsdown.config.ts`; `test/package.test.ts` loads every export from the build.
+`src/json.ts` is private: no entry exports it.
 
 ## Rules
 
@@ -16,16 +16,25 @@ fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh:/
 - It names no program built on it. Every name it writes or reads under a program's name (`hosts.json`, `<PROGRAM>_SSH`, `<PROGRAM>_TAILSCALE`, temp folders) comes from the caller's `Places`. `test/package.test.ts` packs the package and fails when a packed file names one.
 - Callers moved here from another package by changing only import paths, so keep exported names and signatures stable; a change to one is a breaking change.
 - No test reaches a real host: `test/hosts-run.test.ts` stands a fake ssh in for it, and `test/tailscale.test.ts` fake Tailscale CLIs.
+- `docs/` is a separate Nuxt app with its own style. The root lint and format skip it; its build and Vite Doctor check it.
+
+## Easy to break
+
+- The public API is the three entries in `vite.config.ts` (`pack.entry`). A new subpath needs an entry there and an `exports` entry in `package.json`; `test/package.test.ts` packs the package and loads every export from the build.
+- `runOnHosts` reads its own `answered` and `exit` lines from ssh's stderr, behind a random word. A change to the remote script in `src/hosts/run.ts` must keep those lines and `stoppable`'s process group, or a host reads as unreachable or a stubborn command outlives the deadline. `test/hosts-run.test.ts` pins both.
+- The remote script goes as base64 through `shCommand`, because fish and tcsh mangle quotes and newlines. Don't send it as plain text.
+- The docs pages (`docs/content`) quote signatures, defaults and error messages from `src/`. A change to one changes those pages.
 
 ## Quick checks
 
-| Change                        | Command                                            |
-| ----------------------------- | -------------------------------------------------- |
-| One module                    | `pnpm test run test/<module>.test.ts`              |
-| Lint and format changed files | `vp check --fix <files>`                           |
-| Lint, format and types        | `pnpm check`                                       |
-| Package contents and exports  | `pnpm build && pnpm test run test/package.test.ts` |
-| Everything before a PR        | `pnpm ready`                                       |
+| Change                        | Command                                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------- |
+| One module                    | `pnpm test run test/<module>.test.ts`                                               |
+| Lint and format changed files | `vp check --fix <files>`                                                            |
+| Lint, format and types        | `pnpm check`                                                                        |
+| Package contents and exports  | `pnpm build && pnpm test run test/package.test.ts`                                  |
+| Everything before a PR        | `pnpm ready`                                                                        |
+| Docs site                     | `pnpm --filter fleethosts-docs build && pnpm --filter fleethosts-docs check:doctor` |
 
 ## Conventions
 
