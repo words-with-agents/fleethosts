@@ -157,7 +157,8 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       process.platform !== "win32" &&
       !keepTerminal &&
       (options.shell === true || signal !== undefined || options.keepTerminal === true);
-    const child = spawn(command, args, {
+    // Not the piped type: when spawn fails with EMFILE or ENFILE, Node leaves the streams null.
+    const child: ChildProcess = spawn(command, args, {
       cwd: options.cwd,
       env: options.env,
       shell: options.shell,

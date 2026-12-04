@@ -140,3 +140,11 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+it("resolves with the spawn error when Node gives the child no streams (EMFILE)", async () => {
+  const child = Object.assign(new EventEmitter(), { stdin: null, stdout: null, stderr: null });
+  vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+  const result = exec("ssh", []);
+  child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }));
+  expect((await result).spawnError).toBe("EMFILE");
+});

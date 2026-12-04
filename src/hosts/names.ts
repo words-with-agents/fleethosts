@@ -62,7 +62,9 @@ export function hostKey(host: string): string {
     let canonical = address;
     try {
       canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
-    } catch {}
+    } catch {
+      // Not an address `URL` takes: the lowercased spelling is the key.
+    }
     return zone === undefined ? canonical : `${canonical}%${zone}`;
   }
   return name;

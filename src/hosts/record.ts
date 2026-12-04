@@ -15,6 +15,7 @@ export function recordedHosts(places: Places): string[] | undefined {
   try {
     raw = readJsonOrNothing(placePaths(places).hosts());
   } catch {
+    // An unreadable or unparsable record is the same as no record.
     return undefined;
   }
   if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.hosts)) return undefined;

@@ -325,7 +325,6 @@ interface Places {
   readonly program: string;
   readonly state: string;
   readonly config: string;
-  readonly formerProgram?: string;
   readonly legacyHookMark?: string;
 }
 ```
