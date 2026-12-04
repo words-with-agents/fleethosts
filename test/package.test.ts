@@ -20,14 +20,13 @@ describe("the packed package", () => {
 
   beforeAll(() => {
     unpacked = mkdtempSync(join(tmpdir(), "fleethosts-pack-"));
-    const [packed] = JSON.parse(
-      execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", unpacked], {
-        cwd: root,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
-    ) as [{ filename: string }];
-    execFileSync("tar", ["-xzf", join(unpacked, packed.filename), "-C", unpacked]);
+    // The tarball is found on disk: some npm versions print notices before --json output.
+    execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", unpacked], {
+      cwd: root,
+      stdio: "ignore",
+    });
+    const [tarball] = readdirSync(unpacked).filter((name) => name.endsWith(".tgz"));
+    execFileSync("tar", ["-xzf", join(unpacked, tarball!), "-C", unpacked]);
   });
   afterAll(() => rmSync(unpacked, { recursive: true, force: true }));
 
