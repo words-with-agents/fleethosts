@@ -8,6 +8,7 @@ const config: UserConfig = defineConfig({
       index: "src/index.ts",
       exec: "src/exec.ts",
       places: "src/places.ts",
+      hash: "src/hash.ts",
     },
     unbundle: true,
     platform: "node",

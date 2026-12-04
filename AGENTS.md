@@ -7,6 +7,7 @@ fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh:/
 - `fleethosts` (`src/index.ts`): the hosts API in `src/hosts/`.
 - `fleethosts/exec` (`src/exec.ts`): `exec`, `withExecSignal`, `stopAll`, `git`, and `program`/`notInstalled` from `src/program.ts`.
 - `fleethosts/places` (`src/places.ts`): `Places`, `standardPlaces`, `placePaths`, `envName`, `installedStateDir`.
+- `fleethosts/hash` (`src/hash.ts`): `sha256`, with `node:crypto` loaded on first use.
 
 `src/json.ts` is private: no entry exports it.
 
@@ -20,7 +21,7 @@ fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh:/
 
 ## Easy to break
 
-- The public API is the three entries in `vite.config.ts` (`pack.entry`). A new subpath needs an entry there and an `exports` entry in `package.json`; `test/package.test.ts` packs the package and loads every export from the build.
+- The public API is the four entries in `vite.config.ts` (`pack.entry`). A new subpath needs an entry there and an `exports` entry in `package.json`; `test/package.test.ts` packs the package and loads every export from the build.
 - `runOnHosts` reads its own `answered` and `exit` lines from ssh's stderr, behind a random word. A change to the remote script in `src/hosts/run.ts` must keep those lines and `stoppable`'s process group, or a host reads as unreachable or a stubborn command outlives the deadline. `test/hosts-run.test.ts` pins both.
 - The remote script goes as base64 through `shCommand`, because fish and tcsh mangle quotes and newlines. Don't send it as plain text.
 - The docs pages (`docs/content`) quote signatures, defaults and error messages from `src/`. A change to one changes those pages.

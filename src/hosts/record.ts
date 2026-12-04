@@ -1,6 +1,7 @@
 // The fleet a program last saw, kept in its state folder for another program to run on.
 import { resolve } from "node:path";
-import { isRecord, readJsonOrNothing, sha256, writeJson } from "../json.ts";
+import { sha256 } from "../hash.ts";
+import { isRecord, readJsonOrNothing, writeJson } from "../json.ts";
 import { placePaths, type Places } from "../places.ts";
 
 const profile = (places: Places) => sha256(resolve(places.config));

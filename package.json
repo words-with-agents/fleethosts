@@ -35,6 +35,10 @@
       "types": "./dist/places.d.mts",
       "default": "./dist/places.mjs"
     },
+    "./hash": {
+      "types": "./dist/hash.d.mts",
+      "default": "./dist/hash.mjs"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
