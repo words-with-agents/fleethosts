@@ -61,7 +61,9 @@ async function verifyAddresses(
         // SAFETY: the helper prints one [name, ips] pair per line.
         const [name, ips] = JSON.parse(line) as [string, string[]];
         found.set(name, ips);
-      } catch {}
+      } catch {
+        // A line the lookup script did not print whole: that name stays unresolved.
+      }
     }
     return found;
   }
@@ -74,7 +76,9 @@ async function verifyAddresses(
           try {
             const ips = await addresses(name);
             if (!timer.signal.aborted) found.set(name, ips);
-          } catch {}
+          } catch {
+            // The caller's lookup failed for this name: it stays unresolved, as the doc says.
+          }
         }),
       ),
     ]);
@@ -151,37 +155,34 @@ export interface ResolveOptions {
   coveredByTags?: Set<string>;
 }
 
-/**
- * The hosts to run on: the explicit ones as they are, and each `tag:` entry as every tailnet
- * machine with that tag, preferring MagicDNS and falling back to a Tailscale IP. Online tag
- * destinations must resolve to the peer after OpenSSH configuration is applied. Tailscale is
- * asked once for tags or to verify a cached tagged destination. Explicit SSH names retain their
- * spelling unless verified to reach the same peer with the same user and port. Numeric IPv6
- * spellings are normalized separately. An explicit host wins over a tag's match for its machine,
- * whatever its user or port, and the first tag wins over later ones. An empty tag or a peer with
- * no usable name or address gets a warning; failures to expand or verify get an `error`.
- */
-export async function resolveHosts(
-  places: Places,
+type PeerOf = { peer: TailscalePeer; index: number; target: EffectiveDestination };
+
+/** What one `resolveHosts` call works out about its entries from ssh's config and Tailscale. */
+interface Resolution {
+  explicit: string[];
+  tagNames: Set<string>;
+  /** Each machine, by `hostKey`, with the spellings of it among the explicit entries. */
+  variants: Map<string, Set<string>>;
+  /** The explicit entries an earlier run kept as a peer's destination. */
+  cachedDestinations: Set<string>;
+  probes: string[];
+  /** The Tailscale peer each explicit entry reaches. */
+  peerOf: Map<string, PeerOf>;
+  destination: Map<TailscalePeer, FleetTarget>;
+  refresh: Map<string, NonNullable<FleetTarget["refreshPeer"]>>;
+  /** The endpoint each explicit entry reaches after ssh's config. */
+  aliases: Map<string, string>;
+}
+
+type ResolveRun = Required<
+  Pick<ResolveOptions, "remoteCommand" | "timeoutMs" | "retryRoutes" | "dryRun">
+> &
+  Pick<ResolveOptions, "addresses" | "coveredByTags">;
+
+function startResolution(
   entries: readonly string[],
-  {
-    remoteCommand,
-    cached = {},
-    addresses,
-    timeoutMs = 30_000,
-    retryRoutes = false,
-    dryRun = false,
-    coveredByTags,
-  }: ResolveOptions,
-): Promise<{
-  targets: FleetTarget[];
-  warnings: string[];
-  enrollment: Map<string, FleetTarget[] | null>;
-  /** This machine as Tailscale lists it, when Tailscale was asked. */
-  self?: Tailnet["self"];
-}> {
-  const warnings: string[] = [];
-  const tagNames = new Set(entries.filter(isTag).map((entry) => entry.toLowerCase()));
+  cached: NonNullable<ResolveOptions["cached"]>,
+): Resolution {
   const explicit = [...new Set(entries.filter((entry) => !isTag(entry)))];
   const variants = new Map<string, Set<string>>();
   for (const entry of explicit) {
@@ -198,106 +199,132 @@ export async function resolveHosts(
         )
       : [],
   );
-  const probes = explicit.filter((entry) => cachedDestinations.has(entry));
-  const answer: Tailnet | { error: string } = tagNames.size
-    ? await tailnet(places)
-    : probes.length
-      ? await tailnet(places, probeBudget(timeoutMs))
-      : { peers: [], magicDNS: true };
-  const peerOf = new Map<
-    string,
-    { peer: TailscalePeer; index: number; target: EffectiveDestination }
-  >();
-  const destination = new Map<TailscalePeer, FleetTarget>();
-  const refresh = new Map<string, NonNullable<FleetTarget["refreshPeer"]>>();
-  const aliases = new Map<string, string>();
-  if ("peers" in answer) {
-    const peers = answer.peers.map((peer, index): PeerCandidate => ({
-      peer,
-      index,
-      ...peerDestinations(peer, answer.magicDNS),
-    }));
-    const tagged = peers.filter(({ peer }) =>
-      peer.tags.some((tag) => tagNames.has(tag.toLowerCase())),
-    );
-    const budget = probeBudget(timeoutMs);
-    const probeTimeout = budget / 2;
-    const deadline = performance.now() + budget;
-    const entriesToProbe = new Set([
-      ...(tagged.length ? explicit : probes),
-      ...explicit.filter(
-        (entry) => (variants.get(hostKey(sshTarget(entry).machine))?.size ?? 0) > 1,
-      ),
-      ...tagged.flatMap(({ peer, dns, ips }) =>
-        peer.online ? [...(dns ? [dns] : []), ...ips] : [],
-      ),
-    ]);
-    const effective = await effectiveDestinations(
-      places,
-      entriesToProbe,
-      remoteCommand,
-      timeoutMs,
-      probeTimeout,
-    );
-    const names = new Set<string>();
-    for (const { name } of effective.values()) if (!isIP(name)) names.add(name);
-    const found = await verifyAddresses(
-      [...names],
-      Math.max(probeTimeout, deadline - performance.now()),
-      addresses,
-    );
-    const matches = ({ name, family }: EffectiveDestination, { ips }: PeerCandidate) => {
-      const resolved = (isIP(name) ? [name] : (found.get(name) ?? [])).filter(
-        (ip) => !family || isIP(ip) === (family === "inet" ? 4 : 6),
-      );
-      const keys = ips.map(hostKey);
-      return resolved.length > 0 && resolved.every((ip) => keys.includes(hostKey(ip)));
-    };
-    for (const entry of explicit) {
-      const target = effective.get(entry);
-      if (!target) continue;
-      const endpoint = endpointKey(target);
-      if (endpoint) aliases.set(entry, endpoint);
-      const candidates = peers.filter((candidate) => matches(target, candidate));
-      const candidate = candidates.length === 1 ? candidates[0] : undefined;
-      if (!candidate) continue;
-      if (tagged.length) peerOf.set(entry, { ...candidate, target });
-      const key = stablePeerKey(candidate.peer);
-      if (cachedDestinations.has(entry) && candidate.ips.length && key && endpoint)
-        refresh.set(entry, { key, endpoint });
-    }
-    for (const candidate of tagged) {
-      const reaches = (target: EffectiveDestination) => matches(target, candidate);
-      const selected = tagDestination(candidate, effective, reaches, retryRoutes);
-      if (selected) destination.set(candidate.peer, selected);
-    }
-    if (!dryRun || coveredByTags) {
-      for (const entry of explicit) {
-        const candidate = peerOf.get(entry);
-        const selected = candidate && destination.get(candidate.peer);
-        const target = effective.get(entry);
-        if (!selected?.cacheKey || selected.error || selected.offline || !target) continue;
-        const taggedTarget = effective.get(selected.host);
-        const { user, port } = sshTarget(entry);
-        if (
-          !user &&
-          !port &&
-          taggedTarget &&
-          endpointKey(taggedTarget) &&
-          target.user === taggedTarget.user &&
-          target.port === taggedTarget.port
-        )
-          coveredByTags?.add(entry);
-        const canRefresh = !dryRun && stableCacheKey(selected.cacheKey);
-        if (canRefresh && selected.endpoint && aliases.get(entry) === selected.endpoint)
-          refresh.set(entry, {
-            key: selected.cacheKey,
-            endpoint: selected.endpoint,
-            taggedHost: selected.host,
-          });
-      }
-    }
+  return {
+    explicit,
+    tagNames: new Set(entries.filter(isTag).map((entry) => entry.toLowerCase())),
+    variants,
+    cachedDestinations,
+    probes: explicit.filter((entry) => cachedDestinations.has(entry)),
+    peerOf: new Map(),
+    destination: new Map(),
+    refresh: new Map(),
+    aliases: new Map(),
+  };
+}
+
+/** Whether ssh's destination resolves only to addresses of the peer. */
+function reachesPeer(
+  { name, family }: EffectiveDestination,
+  { ips }: PeerCandidate,
+  found: ReadonlyMap<string, string[]>,
+) {
+  const resolved = (isIP(name) ? [name] : (found.get(name) ?? [])).filter(
+    (ip) => !family || isIP(ip) === (family === "inet" ? 4 : 6),
+  );
+  const keys = ips.map(hostKey);
+  return resolved.length > 0 && resolved.every((ip) => keys.includes(hostKey(ip)));
+}
+
+/**
+ * Asks ssh where the entries go and which peer each reaches, and fills in `peerOf`, `aliases`,
+ * `refresh`, `destination`, and `coveredByTags`.
+ */
+async function matchPeers(
+  places: Places,
+  run: ResolveRun,
+  state: Resolution,
+  { peers: listed, magicDNS }: Tailnet,
+) {
+  const { explicit, tagNames, probes, variants, cachedDestinations, peerOf, aliases, refresh } =
+    state;
+  const peers = listed.map((peer, index): PeerCandidate => ({
+    peer,
+    index,
+    ...peerDestinations(peer, magicDNS),
+  }));
+  const tagged = peers.filter(({ peer }) =>
+    peer.tags.some((tag) => tagNames.has(tag.toLowerCase())),
+  );
+  const budget = probeBudget(run.timeoutMs);
+  const probeTimeout = budget / 2;
+  const deadline = performance.now() + budget;
+  const entriesToProbe = new Set([
+    ...(tagged.length ? explicit : probes),
+    ...explicit.filter((entry) => (variants.get(hostKey(sshTarget(entry).machine))?.size ?? 0) > 1),
+    ...tagged.flatMap(({ peer, dns, ips }) => (peer.online ? [...(dns ? [dns] : []), ...ips] : [])),
+  ]);
+  const effective = await effectiveDestinations(
+    places,
+    entriesToProbe,
+    run.remoteCommand,
+    run.timeoutMs,
+    probeTimeout,
+  );
+  const names = new Set<string>();
+  for (const { name } of effective.values()) if (!isIP(name)) names.add(name);
+  const found = await verifyAddresses(
+    [...names],
+    Math.max(probeTimeout, deadline - performance.now()),
+    run.addresses,
+  );
+  for (const entry of explicit) {
+    const target = effective.get(entry);
+    if (!target) continue;
+    const endpoint = endpointKey(target);
+    if (endpoint) aliases.set(entry, endpoint);
+    const candidates = peers.filter((candidate) => reachesPeer(target, candidate, found));
+    const candidate = candidates.length === 1 ? candidates[0] : undefined;
+    if (!candidate) continue;
+    if (tagged.length) peerOf.set(entry, { ...candidate, target });
+    const key = stablePeerKey(candidate.peer);
+    if (cachedDestinations.has(entry) && candidate.ips.length && key && endpoint)
+      refresh.set(entry, { key, endpoint });
   }
+  for (const candidate of tagged) {
+    const reaches = (target: EffectiveDestination) => reachesPeer(target, candidate, found);
+    const selected = tagDestination(candidate, effective, reaches, run.retryRoutes);
+    if (selected) state.destination.set(candidate.peer, selected);
+  }
+  if (!run.dryRun || run.coveredByTags) noteTagCover(run, state, effective);
+}
+
+/** Marks the explicit entries a tag's machine already covers, and the ones whose cache entry can be refreshed. */
+function noteTagCover(
+  { dryRun, coveredByTags }: ResolveRun,
+  { explicit, peerOf, destination, aliases, refresh }: Resolution,
+  effective: ReadonlyMap<string, EffectiveDestination>,
+) {
+  for (const entry of explicit) {
+    const candidate = peerOf.get(entry);
+    const selected = candidate && destination.get(candidate.peer);
+    const target = effective.get(entry);
+    if (!selected?.cacheKey || selected.error || selected.offline || !target) continue;
+    const taggedTarget = effective.get(selected.host);
+    const { user, port } = sshTarget(entry);
+    if (
+      !user &&
+      !port &&
+      taggedTarget &&
+      endpointKey(taggedTarget) &&
+      target.user === taggedTarget.user &&
+      target.port === taggedTarget.port
+    )
+      coveredByTags?.add(entry);
+    const canRefresh = !dryRun && stableCacheKey(selected.cacheKey);
+    if (canRefresh && selected.endpoint && aliases.get(entry) === selected.endpoint)
+      refresh.set(entry, {
+        key: selected.cacheKey,
+        endpoint: selected.endpoint,
+        taggedHost: selected.host,
+      });
+  }
+}
+
+/** One target for each explicit entry, shared by the entries that are one machine for the same user and port. */
+function nameTargets(
+  { retryRoutes }: ResolveRun,
+  { explicit, peerOf, aliases, refresh, destination }: Resolution,
+) {
   const explicitPeers = new Map<TailscalePeer, string>();
   for (const [entry, { peer }] of peerOf) {
     if (!explicitPeers.has(peer)) explicitPeers.set(peer, entry);
@@ -332,6 +359,55 @@ export async function resolveHosts(
     }
     namedTargets.set(entry, dispatch);
   }
+  return { namedTargets, explicitPeers };
+}
+
+/**
+ * The hosts to run on: the explicit ones as they are, and each `tag:` entry as every tailnet
+ * machine with that tag, preferring MagicDNS and falling back to a Tailscale IP. Online tag
+ * destinations must resolve to the peer after OpenSSH configuration is applied. Tailscale is
+ * asked once for tags or to verify a cached tagged destination. Explicit SSH names retain their
+ * spelling unless verified to reach the same peer with the same user and port. Numeric IPv6
+ * spellings are normalized separately. An explicit host wins over a tag's match for its machine,
+ * whatever its user or port, and the first tag wins over later ones. An empty tag or a peer with
+ * no usable name or address gets a warning; failures to expand or verify get an `error`.
+ */
+export async function resolveHosts(
+  places: Places,
+  entries: readonly string[],
+  {
+    remoteCommand,
+    cached = {},
+    addresses,
+    timeoutMs = 30_000,
+    retryRoutes = false,
+    dryRun = false,
+    coveredByTags,
+  }: ResolveOptions,
+): Promise<{
+  targets: FleetTarget[];
+  warnings: string[];
+  enrollment: Map<string, FleetTarget[] | null>;
+  /** This machine as Tailscale lists it, when Tailscale was asked. */
+  self?: Tailnet["self"];
+}> {
+  const run: ResolveRun = {
+    remoteCommand,
+    timeoutMs,
+    retryRoutes,
+    dryRun,
+    addresses,
+    coveredByTags,
+  };
+  const state = startResolution(entries, cached);
+  const answer: Tailnet | { error: string } = state.tagNames.size
+    ? await tailnet(places)
+    : state.probes.length
+      ? await tailnet(places, probeBudget(timeoutMs))
+      : { peers: [], magicDNS: true };
+  if ("peers" in answer) await matchPeers(places, run, state, answer);
+  const { namedTargets, explicitPeers } = nameTargets(run, state);
+  const warnings: string[] = [];
   const taggedTargets = new Map<TailscalePeer, FleetTarget>();
   const enrollment = new Map<string, FleetTarget[] | null>();
   const targets = new Set<FleetTarget>();
@@ -352,7 +428,7 @@ export async function resolveHosts(
       warnings.push(`${entry} matches no machine on your tailnet besides this one`);
     const requiredTargets: FleetTarget[] = [];
     for (const peer of matches) {
-      const selected = destination.get(peer);
+      const selected = state.destination.get(peer);
       if (!selected) {
         warnings.push(
           `${entry}: skipped a machine Tailscale calls ${JSON.stringify(peer.dns || peer.host)}, which has no name or address ssh takes`,
