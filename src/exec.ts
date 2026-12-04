@@ -208,6 +208,7 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
         stderr: error && !err ? error.message : err,
         timedOut,
         truncated: stdout.truncated || stderr.truncated,
+        // SAFETY: a spawn failure is an ErrnoException; any other error has no code.
         spawnError: (error as NodeJS.ErrnoException | undefined)?.code,
       });
     };

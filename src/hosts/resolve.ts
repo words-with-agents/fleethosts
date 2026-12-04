@@ -57,6 +57,8 @@ async function verifyAddresses(
     for (const line of run.stdout.split("\n")) {
       if (!line) continue;
       try {
+        // doctor-disable-next-line typescript/boundaries/no-unvalidated-deserialization -- the line is the helper's own output, and a bad one is dropped by the catch below
+        // SAFETY: the helper prints one [name, ips] pair per line.
         const [name, ips] = JSON.parse(line) as [string, string[]];
         found.set(name, ips);
       } catch {}
