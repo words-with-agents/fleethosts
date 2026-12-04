@@ -13,9 +13,7 @@ function xdgDir(name: "XDG_CONFIG_HOME" | "XDG_STATE_HOME"): string | undefined 
 /**
  * A program's folders and the name it writes under. `program` names its scratch files, records,
  * git refs and environment variables (`.<program>-manifest.json`, `refs/<program>/`,
- * `<PROGRAM>_*`), and the messages that say who did something. `formerProgram` is a name it had
- * before, whose records are read where its own are missing; a program sets it only while it still
- * reads the old name's folders, such as a dry run of the move from it.
+ * `<PROGRAM>_*`), and the messages that say who did something.
  */
 export interface Places {
   readonly program: string;
@@ -23,8 +21,6 @@ export interface Places {
   readonly state: string;
   /** Per-user config: where `config.json` lives. */
   readonly config: string;
-  /** Read by the programs built on fleethosts, for the folders of their former name; fleethosts does not read it. */
-  readonly formerProgram?: string;
   /** Read by the programs built on fleethosts, which keep an existing hook ownership key with it; fleethosts does not read it. */
   readonly legacyHookMark?: string;
 }

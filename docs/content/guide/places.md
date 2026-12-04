@@ -26,7 +26,6 @@ envName(places, "SSH"); // "MYTOOL_SSH"
 | `program` | The name your program writes under. It names environment variables and temporary folders. |
 | `state` | Per-machine state: caches, locks, logs, and the recorded fleet. |
 | `config` | Per-user config, where `config.json` lives. |
-| `formerProgram` | Optional. A name the program had before, which skillrc reads for its folders. fleethosts doesn't read it. |
 | `legacyHookMark` | Optional. A hook ownership key that skillrc and fleetrc keep from an earlier version. fleethosts doesn't read it. |
 
 A `Places` is a plain object, so tests can build one with folders in a temporary directory.
