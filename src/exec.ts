@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { closeSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { foregroundCancellable, kill, killForegroundTree } from "./process-tree.ts";
 
 export { notInstalled, program } from "./program.ts";
 
@@ -108,16 +109,10 @@ class Tail {
 const groups = new Set<number>();
 const FORWARDED = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 function forward(signal: NodeJS.Signals) {
-  for (const pid of groups) killGroup(pid, signal);
+  for (const pid of groups) kill(-pid, signal);
   for (const child of foreground) if (child.pid !== undefined) killForegroundTree(child.pid);
   for (const name of FORWARDED) process.removeListener(name, forward);
   process.kill(process.pid, signal);
-}
-
-function killGroup(pid: number, signal: NodeJS.Signals) {
-  try {
-    process.kill(-pid, signal);
-  } catch {}
 }
 
 /** Every command running now, so a sync stopped for taking too long stops them too. */
@@ -125,130 +120,23 @@ const running = new Set<ChildProcess>();
 /** Commands that keep the terminal: in our process group, stopped by walking what they started. */
 const foreground = new Set<ChildProcess>();
 
-/**
- * Whether a command in our process group can be stopped with everything it started. Linux lists
- * processes by PID, which only names ours when /proc shows this PID namespace.
- */
-const foregroundCancellable = () => process.platform !== "linux" || procfsUsesLocalPids();
-
 /** Kills every command `exec` started that is still running, and what they started. */
 export function stopAll() {
   for (const child of running) killTree(child);
 }
 
+/** Windows has no process groups; taskkill /t stops the tree. */
+const taskkill = (pid: number) =>
+  spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" });
+
 function killTree(child: ChildProcess) {
   if (child.pid === undefined) return;
-  if (groups.has(child.pid)) killGroup(child.pid, "SIGKILL");
+  if (groups.has(child.pid)) kill(-child.pid, "SIGKILL");
   else if (foreground.has(child)) killForegroundTree(child.pid);
-  else if (process.platform === "win32") {
-    spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
-      windowsHide: true,
-      stdio: "ignore",
-    }).on("error", () => {});
+  else {
+    // An error only says taskkill is missing; the child is killed below either way.
+    if (process.platform === "win32") taskkill(child.pid).on("error", () => {});
     child.kill("SIGKILL");
-  } else child.kill("SIGKILL");
-}
-
-function procfsProcesses(): [pid: number, parent: number][] {
-  const processes: [number, number][] = [];
-  for (const entry of readdirSync("/proc")) {
-    if (!/^\d+$/.test(entry)) continue;
-    try {
-      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
-      const [, parent] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      if (parent) processes.push([Number(entry), Number(parent)]);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ESRCH" && code !== "EACCES" && code !== "EPERM")
-        throw error;
-    }
-  }
-  return processes;
-}
-
-function procfsUsesLocalPids(): boolean {
-  try {
-    const status = readFileSync("/proc/self/status", "utf8");
-    const namespacePids = /^NStgid:([^\r\n]*)/m.exec(status);
-    if (namespacePids) return namespacePids[1]?.trim() === String(process.pid);
-
-    const namespace = readlinkSync("/proc/self/ns/pid");
-    return /^pid:\[\d+\]$/.test(namespace) && readlinkSync("/proc/1/ns/pid") === namespace;
-  } catch {
-    return false;
-  }
-}
-
-function processTable(): [pid: number, parent: number][] | undefined {
-  if (process.platform === "linux" && !procfsUsesLocalPids()) {
-    process.emitWarning(
-      "Could not enumerate foreground Git helpers for cancellation (cannot verify the /proc PID namespace)",
-    );
-    return;
-  }
-  const failures: string[] = [];
-  for (const command of ["/bin/ps", "ps", "/usr/bin/ps"]) {
-    const result = spawnSync(command, ["-A", "-o", "pid=", "-o", "ppid="], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 1000,
-      killSignal: "SIGKILL",
-    });
-    if (!result.error && result.status === 0 && result.stdout.trim()) {
-      return result.stdout
-        .trim()
-        .split("\n")
-        .flatMap((line): [number, number][] => {
-          const [pid, parent] = line.trim().split(/\s+/).map(Number);
-          return pid && parent !== undefined && Number.isInteger(parent) ? [[pid, parent]] : [];
-        });
-    }
-    failures.push(
-      `${command}: ${result.error?.message ?? (result.stderr?.trim() || result.status)}`,
-    );
-  }
-  if (process.platform === "linux") {
-    try {
-      return procfsProcesses();
-    } catch (error) {
-      failures.push(String(error));
-    }
-  }
-  process.emitWarning(
-    `Could not enumerate foreground Git helpers for cancellation (${failures.join("; ")})`,
-  );
-}
-
-/** Freeze the foreground Git tree before killing it, without signaling the caller's group. */
-function killForegroundTree(root: number) {
-  const signal = (pid: number, name: NodeJS.Signals) => {
-    try {
-      process.kill(pid, name);
-    } catch {}
-  };
-  const stopped = new Set([root]);
-  signal(root, "SIGSTOP");
-  try {
-    for (let previous = 0; previous < stopped.size;) {
-      previous = stopped.size;
-      const table = processTable();
-      if (table === undefined) break;
-      const children = new Map<number, number[]>();
-      for (const [pid, parent] of table) {
-        const siblings = children.get(parent);
-        if (siblings) siblings.push(pid);
-        else children.set(parent, [pid]);
-      }
-      for (const parent of stopped) {
-        for (const pid of children.get(parent) ?? []) {
-          if (stopped.has(pid)) continue;
-          signal(pid, "SIGSTOP");
-          stopped.add(pid);
-        }
-      }
-    }
-  } finally {
-    for (const pid of [...stopped].reverse()) signal(pid, "SIGKILL");
   }
 }
 
@@ -269,14 +157,13 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       process.platform !== "win32" &&
       !keepTerminal &&
       (options.shell === true || signal !== undefined || options.keepTerminal === true);
-    const spawnOptions: SpawnOptions = {
+    const child = spawn(command, args, {
       cwd: options.cwd,
-      env: options.env ?? process.env,
-      shell: options.shell ?? false,
+      env: options.env,
+      shell: options.shell,
       windowsHide: true,
       detached: group,
-    };
-    const child = spawn(command, args, spawnOptions);
+    });
     running.add(child);
     const max = options.maxOutput ?? DEFAULT_MAX_OUTPUT;
     const stdout = new Tail(max);
@@ -335,10 +222,7 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
           stopped();
           return;
         }
-        const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
-          windowsHide: true,
-          stdio: "ignore",
-        });
+        const killer = taskkill(child.pid);
         killer.on("error", () => child.kill("SIGKILL"));
         killer.on("close", (code) => {
           if (code !== 0) child.kill("SIGKILL");
@@ -374,6 +258,7 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       else if (timedOut) finish(code);
     });
     signal?.addEventListener("abort", abort, { once: true });
+    // EPIPE: the command exited without reading its input.
     child.stdin?.on("error", () => {});
     if (options.holdStdin) child.stdin?.write(options.input ?? "");
     else child.stdin?.end(options.input ?? "");

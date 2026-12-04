@@ -101,6 +101,27 @@ export async function effectiveDestination(
 
 export type EffectiveDestination = NonNullable<Awaited<ReturnType<typeof effectiveDestination>>>;
 
+/** `effectiveDestination` for each of `entries`, twelve `ssh -G` at a time; an entry ssh can't place is left out. */
+export async function effectiveDestinations(
+  places: Places,
+  entries: ReadonlySet<string>,
+  remoteCommand: string,
+  timeoutMs: number,
+  budget: number,
+) {
+  const pending = entries.values();
+  const found = new Map<string, EffectiveDestination>();
+  await Promise.all(
+    Array.from({ length: Math.min(12, entries.size) }, async () => {
+      for (const entry of pending) {
+        const target = await effectiveDestination(places, entry, remoteCommand, timeoutMs, budget);
+        if (target) found.set(entry, target);
+      }
+    }),
+  );
+  return found;
+}
+
 export function endpointKey({ name, user, port }: EffectiveDestination) {
   return user && port ? JSON.stringify([sshHostKey(name), user, port]) : undefined;
 }
