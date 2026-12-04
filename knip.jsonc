@@ -2,9 +2,9 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      // The three package entries in vite.config.ts (pack.entry); tests load the built package too.
+      // The four package entries in vite.config.ts (pack.entry); tests load the built package too.
       // A `!` marks what `knip --production` uses.
-      "entry": ["src/index.ts!", "src/exec.ts!", "src/places.ts!", "test/**/*.test.ts"],
+      "entry": ["src/index.ts!", "src/exec.ts!", "src/places.ts!", "src/hash.ts!", "test/**/*.test.ts"],
       "project": ["src/**/*.ts!", "test/**/*.ts"],
     },
     "docs": {
