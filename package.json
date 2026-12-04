@@ -9,7 +9,7 @@
     "ssh",
     "tailscale"
   ],
-  "homepage": "https://github.com/words-with-agents/fleethosts#readme",
+  "homepage": "https://fleethosts.loadsheet.dev",
   "bugs": "https://github.com/words-with-agents/fleethosts/issues",
   "license": "MIT",
   "author": "onmax",

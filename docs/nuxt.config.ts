@@ -33,10 +33,10 @@ export default defineNuxtConfig({
   vitehub: {
     name: 'fleethosts-docs',
     database: host === 'cloudflare'
-      ? { driver: 'cloudflare', databaseName: 'fleethosts-docs', databaseId: process.env.FLEETHOSTS_DOCS_D1_ID, migrateOnDeploy: true }
+      ? { driver: 'cloudflare', databaseName: 'fleethosts-docs', databaseId: '25e86b4d-ecbd-4881-9a08-a46a65fac87f', migrateOnDeploy: true }
       : true,
     kv: host === 'cloudflare'
-      ? { driver: 'cloudflare', namespaceName: 'fleethosts-docs', namespaceId: process.env.FLEETHOSTS_DOCS_KV_ID }
+      ? { driver: 'cloudflare', namespaceName: 'fleethosts-docs', namespaceId: '05c2f7efbe95405aaef3d598f3c7270f' }
       : true,
     console: true,
   },
@@ -45,6 +45,11 @@ export default defineNuxtConfig({
       wrangler: {
         routes: [{ pattern: 'fleethosts.loadsheet.dev', custom_domain: true }],
         workers_dev: false,
+        // The public key of the ViteHub Console link, so the Console's signed requests verify: app de0295c2 is
+        // fleethosts.loadsheet.dev.
+        vars: {
+          VITEHUB_CONSOLE_KEY_CONSOLE_DE0295C2: 'rYeNdRWPWejqXxvQluT2ZhQTsTTN3X5ygYWVBBynpoc',
+        },
       },
     },
   },
