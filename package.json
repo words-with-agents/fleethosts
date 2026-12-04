@@ -1,6 +1,6 @@
 {
   "name": "fleethosts",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Reach machines over ssh and Tailscale: resolve hosts and tags, run a command on each, and record the fleet a program last saw.",
   "keywords": [
     "fleet",
