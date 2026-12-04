@@ -28,14 +28,15 @@ fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh:/
 
 ## Quick checks
 
-| Change                        | Command                                                                             |
-| ----------------------------- | ----------------------------------------------------------------------------------- |
-| One module                    | `pnpm test run test/<module>.test.ts`                                               |
-| Lint and format changed files | `vp check --fix <files>`                                                            |
-| Lint, format and types        | `pnpm check`                                                                        |
-| Package contents and exports  | `pnpm build && pnpm test run test/package.test.ts`                                  |
-| Everything before a PR        | `pnpm ready`                                                                        |
-| Docs site                     | `pnpm --filter fleethosts-docs build && pnpm --filter fleethosts-docs check:doctor` |
+| Change                        | Command                                            |
+| ----------------------------- | -------------------------------------------------- |
+| One module                    | `pnpm test run test/<module>.test.ts`              |
+| Lint and format changed files | `vp check --fix <files>`                           |
+| Lint, format and types        | `pnpm check`                                       |
+| Package contents and exports  | `pnpm build && pnpm test run test/package.test.ts` |
+| Everything before a PR        | `pnpm ready`                                       |
+| Docs site                     | `pnpm --filter fleethosts-docs build`              |
+| Vite Doctor, strict           | `pnpm check:doctor`                                |
 
 ## Conventions
 

@@ -40,6 +40,7 @@ function procfsProcesses(): [pid: number, parent: number][] {
       if (parent) processes.push([Number(entry), Number(parent)]);
     } catch (error) {
       // The process exited while the table was read, or belongs to someone else.
+      // SAFETY: a failed process read is an ErrnoException.
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ESRCH" && code !== "EACCES" && code !== "EPERM")
         throw error;
