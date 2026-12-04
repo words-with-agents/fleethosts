@@ -33,10 +33,10 @@ export default defineNuxtConfig({
   vitehub: {
     name: 'fleethosts-docs',
     database: host === 'cloudflare'
-      ? { driver: 'cloudflare', databaseName: 'fleethosts-docs', migrateOnDeploy: true }
+      ? { driver: 'cloudflare', databaseName: 'fleethosts-docs', databaseId: process.env.FLEETHOSTS_DOCS_D1_ID, migrateOnDeploy: true }
       : true,
     kv: host === 'cloudflare'
-      ? { driver: 'cloudflare', namespaceName: 'fleethosts-docs' }
+      ? { driver: 'cloudflare', namespaceName: 'fleethosts-docs', namespaceId: process.env.FLEETHOSTS_DOCS_KV_ID }
       : true,
     console: true,
   },

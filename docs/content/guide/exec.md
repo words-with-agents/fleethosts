@@ -1,6 +1,6 @@
 ---
 title: Exec
-description: Run a command to the end without throwing on its exit code, with timeouts and cancels that stop everything it started.
+description: Run a command to the end without throwing on its exit code, with support for timeouts and cancellation.
 navigation.order: 5
 icon: i-lucide-terminal
 ---
@@ -95,7 +95,7 @@ On Windows, `taskkill /t` stops the command and what it started.
 
 ### `stopAll`
 
-`stopAll()` kills every command `exec` started that is still running, and what they started. Call it on exit:
+`stopAll()` stops the commands `exec` is still tracking, using the process and group rules above. With default `exec()` options and no job signal on macOS or Linux, only the direct child is killed; its descendants may survive. You can call it on exit, but it does not guarantee process-tree cleanup:
 
 ```ts
 import { stopAll } from "fleethosts/exec";

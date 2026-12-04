@@ -53,7 +53,7 @@ Nothing that passes the check is read by ssh as an option or split by a shell. `
 
 - A named host stays as written.
 - A `tag:` entry becomes every machine on the tailnet with that tag, except this one. Each gets its MagicDNS name, or its Tailscale IP when MagicDNS is off or the name doesn't work. Tags match without regard to case.
-- Each machine comes once. A host you named wins over a tag's match for the same machine, and the first tag wins over later ones.
+- A host you named wins over a tag's match for the same machine, and the first tag wins over later ones. Distinct explicit SSH destinations, such as `deploy@box` and `admin@box` or different ports, can still produce separate runs on the same machine.
 
 It returns:
 

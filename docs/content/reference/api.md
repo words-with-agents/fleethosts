@@ -54,7 +54,7 @@ function resolveHosts(places: Places, entries: readonly string[], options: Resol
 }>
 ```
 
-The machines `entries` stand for. Named hosts stay as written; each `tag:` becomes every other tailnet machine with that tag, at a MagicDNS name or Tailscale IP that ssh's config is verified to send to that machine. Each machine comes once. `enrollment` maps each entry to its targets, or to `null` when a tag skipped one of its machines. See [Resolve entries to targets](/guide/hosts#resolve-entries-to-targets).
+The SSH targets `entries` stand for. Named hosts stay as written; each `tag:` becomes every other tailnet machine with that tag, at a MagicDNS name or Tailscale IP that ssh's config is verified to send to that machine. An explicit entry takes precedence over a tag match for the same machine, and the first matching tag takes precedence over later tags. Explicit entries with different SSH users or ports can still produce separate targets on the same machine. `enrollment` maps each entry to its targets, or to `null` when a tag skipped one of its machines. See [Resolve entries to targets](/guide/hosts#resolve-entries-to-targets).
 
 ### ResolveOptions
 
@@ -275,7 +275,7 @@ function execSignal(signal?: AbortSignal): AbortSignal | undefined
 function stopAll(): void
 ```
 
-Kills every running command `exec` started, and what they started.
+Stops the commands `exec` is still tracking, following [What gets stopped](/guide/exec#what-gets-stopped). With default `exec()` options and no job signal on macOS or Linux, only the direct child is killed; its descendants may survive.
 
 ### git and gitOut
 
