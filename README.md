@@ -1,4 +1,4 @@
-# fleethosts
+<h1><img src=".github/assets/logo.svg" alt="" height="28"> fleethosts</h1>
 
 <!-- automd:comark-badges packages=fleethosts -->
 
