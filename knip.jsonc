@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      // The three package entries in vite.config.ts (pack.entry); tests load the built package too.
+      "entry": ["src/index.ts", "src/exec.ts", "src/places.ts", "test/**/*.test.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts"],
+    },
+    "docs": {
+      // Loaded by Nuxt and ViteHub by folder convention, which knip does not follow:
+      // `::fleethosts-hero` in docs/content/index.md, the comark parser from nuxt.config.ts, and the
+      // database ViteHub deploys to D1.
+      "entry": ["app/components/content/*.vue", "parser.ts", "server/databases/*.ts"],
+      // Icon packs are used by `i-<pack>-<name>` strings in the config, content and parser.
+      "ignoreDependencies": ["@iconify-json/simple-icons", "@iconify-json/vscode-icons"],
+    },
+  },
+}
