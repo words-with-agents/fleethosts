@@ -8,6 +8,7 @@ import { hostKey, isTag, sshHostKey, sshTarget } from "./names.ts";
 import {
   type EffectiveDestination,
   effectiveDestination,
+  effectiveDestinations,
   endpointKey,
   retryRouteKey,
 } from "./ssh.ts";
@@ -37,32 +38,31 @@ const LOOKUP_ADDRESSES = `
   });
 `;
 
-/** Use the OS resolver (including split DNS), in a process we can stop on timeout. */
-async function localAddresses(names: string[], timeoutMs: number) {
-  const found = new Map<string, string[]>();
-  if (!names.length || timeoutMs <= 0) return found;
-  const run = await exec(process.execPath, ["-e", LOOKUP_ADDRESSES], {
-    input: JSON.stringify(names),
-    timeoutMs,
-  });
-  for (const line of run.stdout.split("\n")) {
-    if (!line) continue;
-    try {
-      const [name, ips] = JSON.parse(line) as [string, string[]];
-      found.set(name, ips);
-    } catch {}
-  }
-  return found;
-}
-
+/**
+ * The addresses each name resolves to within `budget`, through `addresses` or the OS resolver
+ * (including split DNS), run in a process we can stop on timeout. A name that fails is left out.
+ */
 async function verifyAddresses(
   names: string[],
   budget: number,
   addresses?: (name: string) => Promise<string[]>,
 ) {
-  if (!addresses) return localAddresses(names, budget);
   const found = new Map<string, string[]>();
   if (budget <= 0 || !names.length) return found;
+  if (!addresses) {
+    const run = await exec(process.execPath, ["-e", LOOKUP_ADDRESSES], {
+      input: JSON.stringify(names),
+      timeoutMs: budget,
+    });
+    for (const line of run.stdout.split("\n")) {
+      if (!line) continue;
+      try {
+        const [name, ips] = JSON.parse(line) as [string, string[]];
+        found.set(name, ips);
+      } catch {}
+    }
+    return found;
+  }
   const timer = new AbortController();
   try {
     await Promise.race([
@@ -82,9 +82,47 @@ async function verifyAddresses(
   return found;
 }
 
-const stablePeerKey = (peer: TailscalePeer) => (peer.id ? `tag-peer:id:${peer.id}` : undefined);
+const PEER_ID = "tag-peer:id:";
+const stablePeerKey = (peer: TailscalePeer) => (peer.id ? `${PEER_ID}${peer.id}` : undefined);
 /** Whether a target's `cacheKey` names a Tailscale peer by its id, which stays when its addresses change. */
-export const stableCacheKey = (key: string) => key.startsWith("tag-peer:id:");
+export const stableCacheKey = (key: string) => key.startsWith(PEER_ID);
+
+/** How long checking where entries go may take, out of a run's `timeoutMs`. */
+const probeBudget = (timeoutMs: number) => Math.min(1500, timeoutMs);
+
+type PeerCandidate = { peer: TailscalePeer; index: number } & ReturnType<typeof peerDestinations>;
+
+/**
+ * Where to reach a tagged peer: offline when Tailscale says so, else the first of its MagicDNS name
+ * and addresses that ssh's config verifiably sends to it, else an error. Undefined when it has no
+ * name or address ssh takes.
+ */
+function tagDestination(
+  { peer, dns, ips }: PeerCandidate,
+  effective: ReadonlyMap<string, EffectiveDestination>,
+  reaches: (target: EffectiveDestination) => boolean,
+  retryRoutes: boolean,
+): FleetTarget | undefined {
+  const preferred = dns ?? ips[0];
+  if (!preferred) return undefined;
+  const cacheKey = stablePeerKey(peer) ?? `tag-peer:address:${hostKey(ips[0] ?? preferred)}`;
+  if (!peer.online) return { host: preferred, cacheKey, offline: true };
+  for (const host of dns ? [dns, ...ips] : ips) {
+    const target = effective.get(host);
+    if (!target || !reaches(target)) continue;
+    return {
+      host,
+      cacheKey,
+      endpoint: stableCacheKey(cacheKey) ? endpointKey(target) : undefined,
+      ...(retryRoutes && { initRetryRoute: { key: retryRouteKey(target) } }),
+    };
+  }
+  return {
+    host: preferred,
+    cacheKey,
+    error: "could not verify an SSH route to the Tailscale peer",
+  };
+}
 
 /** What a run learned of a peer, kept under its `cacheKey`: the destinations that reached it, and its endpoint. */
 export interface CachedPeer {
@@ -162,7 +200,7 @@ export async function resolveHosts(
   const answer: Tailnet | { error: string } = tagNames.size
     ? await tailnet(places)
     : probes.length
-      ? await tailnet(places, Math.min(1500, timeoutMs))
+      ? await tailnet(places, probeBudget(timeoutMs))
       : { peers: [], magicDNS: true };
   const peerOf = new Map<
     string,
@@ -172,7 +210,7 @@ export async function resolveHosts(
   const refresh = new Map<string, NonNullable<FleetTarget["refreshPeer"]>>();
   const aliases = new Map<string, string>();
   if ("peers" in answer) {
-    const peers = answer.peers.map((peer, index) => ({
+    const peers = answer.peers.map((peer, index): PeerCandidate => ({
       peer,
       index,
       ...peerDestinations(peer, answer.magicDNS),
@@ -180,7 +218,7 @@ export async function resolveHosts(
     const tagged = peers.filter(({ peer }) =>
       peer.tags.some((tag) => tagNames.has(tag.toLowerCase())),
     );
-    const budget = Math.min(1500, timeoutMs);
+    const budget = probeBudget(timeoutMs);
     const probeTimeout = budget / 2;
     const deadline = performance.now() + budget;
     const entriesToProbe = new Set([
@@ -192,21 +230,12 @@ export async function resolveHosts(
         peer.online ? [...(dns ? [dns] : []), ...ips] : [],
       ),
     ]);
-    const pending = entriesToProbe.values();
-    const effective = new Map<string, EffectiveDestination>();
-    await Promise.all(
-      Array.from({ length: Math.min(12, entriesToProbe.size) }, async () => {
-        for (const entry of pending) {
-          const target = await effectiveDestination(
-            places,
-            entry,
-            remoteCommand,
-            timeoutMs,
-            probeTimeout,
-          );
-          if (target) effective.set(entry, target);
-        }
-      }),
+    const effective = await effectiveDestinations(
+      places,
+      entriesToProbe,
+      remoteCommand,
+      timeoutMs,
+      probeTimeout,
     );
     const names = new Set<string>();
     for (const { name } of effective.values()) if (!isIP(name)) names.add(name);
@@ -215,7 +244,7 @@ export async function resolveHosts(
       Math.max(probeTimeout, deadline - performance.now()),
       addresses,
     );
-    const matches = ({ name, family }: EffectiveDestination, { ips }: (typeof peers)[number]) => {
+    const matches = ({ name, family }: EffectiveDestination, { ips }: PeerCandidate) => {
       const resolved = (isIP(name) ? [name] : (found.get(name) ?? [])).filter(
         (ip) => !family || isIP(ip) === (family === "inet" ? 4 : 6),
       );
@@ -236,33 +265,9 @@ export async function resolveHosts(
         refresh.set(entry, { key, endpoint });
     }
     for (const candidate of tagged) {
-      const { peer, dns, ips } = candidate;
-      const preferred = dns ?? ips[0];
-      if (!preferred) continue;
-      const cacheKey = stablePeerKey(peer) ?? `tag-peer:address:${hostKey(ips[0] ?? preferred)}`;
-      if (!peer.online) {
-        destination.set(peer, { host: preferred, cacheKey, offline: true });
-        continue;
-      }
-      const candidates = dns ? [dns, ...ips] : ips;
-      destination.set(peer, {
-        host: preferred,
-        cacheKey,
-        error: "could not verify an SSH route to the Tailscale peer",
-      });
-      for (const host of candidates) {
-        const target = effective.get(host);
-        if (!target || !matches(target, candidate)) continue;
-        const endpoint = stableCacheKey(cacheKey) ? endpointKey(target) : undefined;
-        const initRetryRoute = retryRoutes ? { key: retryRouteKey(target) } : undefined;
-        destination.set(peer, {
-          host,
-          cacheKey,
-          endpoint,
-          ...(initRetryRoute && { initRetryRoute }),
-        });
-        break;
-      }
+      const reaches = (target: EffectiveDestination) => matches(target, candidate);
+      const selected = tagDestination(candidate, effective, reaches, retryRoutes);
+      if (selected) destination.set(candidate.peer, selected);
     }
     if (!dryRun || coveredByTags) {
       for (const entry of explicit) {

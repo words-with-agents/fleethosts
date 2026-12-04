@@ -95,6 +95,15 @@ export interface Tailnet {
   self?: { dns: string; tags: string[] };
 }
 
+const strings = (value: unknown) =>
+  Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string" && item !== "")
+    : [];
+
+/** A status entry's MagicDNS name without the trailing dot, or "". */
+const dnsName = (node: Record<string, unknown>) =>
+  typeof node.DNSName === "string" ? node.DNSName.replace(/\.$/, "") : "";
+
 /** The machines on the tailnet other than this one, or why Tailscale could not list them. */
 export async function tailnet(
   places: Places,
@@ -108,13 +117,9 @@ export async function tailnet(
     if (!isRecord(peer)) return [];
     // Tailscale lists this machine under Self, not Peer; a Peer entry that is Self is skipped all the same.
     if (peer.PublicKey !== undefined && peer.PublicKey === self.PublicKey) return [];
-    const dns = typeof peer.DNSName === "string" ? peer.DNSName.replace(/\.$/, "") : "";
+    const dns = dnsName(peer);
     // HostName is the machine's own name, which can have spaces ("Maxi's MacBook Pro").
     const host = dns.split(".")[0] || (typeof peer.HostName === "string" ? peer.HostName : "");
-    const strings = (value: unknown) =>
-      Array.isArray(value)
-        ? value.filter((item): item is string => typeof item === "string" && item !== "")
-        : [];
     return [
       {
         id: typeof peer.ID === "string" && peer.ID ? peer.ID : undefined,
@@ -132,7 +137,7 @@ export async function tailnet(
     peers,
     magicDNS: current.MagicDNSEnabled !== false,
     self: {
-      dns: typeof self.DNSName === "string" ? self.DNSName.replace(/\.$/, "") : "",
+      dns: dnsName(self),
       tags: Array.isArray(self.Tags)
         ? self.Tags.filter((tag): tag is string => typeof tag === "string")
         : [],
