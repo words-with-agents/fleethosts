@@ -23,8 +23,9 @@ export interface Places {
   readonly state: string;
   /** Per-user config: where `config.json` lives. */
   readonly config: string;
+  /** Read by the programs built on fleethosts, for the folders of their former name; fleethosts does not read it. */
   readonly formerProgram?: string;
-  /** Keep an existing hook ownership key instead of using the default namespaced key. */
+  /** Read by the programs built on fleethosts, which keep an existing hook ownership key with it; fleethosts does not read it. */
   readonly legacyHookMark?: string;
 }
 
