@@ -1,7 +1,6 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vite-plus/test";
 import { exec } from "../src/exec.ts";
 
@@ -114,14 +113,7 @@ it.skipIf(process.platform === "win32")(
   async () => {
     vi.mocked(readFileSync).mockReturnValue(`NStgid:\t${process.pid}\n`);
     const fake = () =>
-      Object.assign(new EventEmitter(), {
-        pid: 424242,
-        exitCode: null,
-        kill: () => true,
-        stdin: new PassThrough(),
-        stdout: new PassThrough(),
-        stderr: new PassThrough(),
-      });
+      Object.assign(new EventEmitter(), { pid: 424242, exitCode: null, kill: () => true });
     try {
       const before = new Set(process.listeners("SIGTERM"));
       const first = fake();
@@ -148,3 +140,11 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+it("resolves with the spawn error when Node gives the child no streams (EMFILE)", async () => {
+  const child = Object.assign(new EventEmitter(), { stdin: null, stdout: null, stderr: null });
+  vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+  const result = exec("ssh", []);
+  child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }));
+  expect((await result).spawnError).toBe("EMFILE");
+});
