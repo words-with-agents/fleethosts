@@ -7,7 +7,9 @@ import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 export function kill(pid: number, signal: NodeJS.Signals) {
   try {
     process.kill(pid, signal);
-  } catch {}
+  } catch {
+    // Already gone, or not ours to signal: either way there is nothing left to stop.
+  }
 }
 
 /**
@@ -74,7 +76,7 @@ function processTable(): [pid: number, parent: number][] | undefined {
         });
     }
     failures.push(
-      `${command}: ${result.error?.message ?? (result.stderr?.trim() || result.status)}`,
+      `${command}: ${result.error?.message ?? (result.stderr.trim() || result.status)}`,
     );
   }
   if (process.platform === "linux") {

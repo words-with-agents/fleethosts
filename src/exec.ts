@@ -194,9 +194,9 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       unwatchForeground();
       // Only its own entry: by now its PID may be the group of a command started since.
       if (group && child.pid !== undefined && groups.delete(child.pid)) unlisten();
-      child.stdin?.destroy();
-      child.stdout?.destroy();
-      child.stderr?.destroy();
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
       if (signal?.aborted) {
         reject(signal.reason);
         return;
@@ -232,8 +232,8 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       });
       finishStopped();
     };
-    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => stdout.push(chunk));
-    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => stderr.push(chunk));
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => stdout.push(chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => stderr.push(chunk));
     const timer = options.timeoutMs
       ? setTimeout(() => {
           timedOut = true;
@@ -260,9 +260,9 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
     });
     signal?.addEventListener("abort", abort, { once: true });
     // EPIPE: the command exited without reading its input.
-    child.stdin?.on("error", () => {});
-    if (options.holdStdin) child.stdin?.write(options.input ?? "");
-    else child.stdin?.end(options.input ?? "");
+    child.stdin.on("error", () => {});
+    if (options.holdStdin) child.stdin.write(options.input ?? "");
+    else child.stdin.end(options.input ?? "");
   });
   if (scope) {
     const settled = result.then(

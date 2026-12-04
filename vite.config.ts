@@ -35,7 +35,15 @@ const config: UserConfig = defineConfig({
   lint: {
     ignorePatterns: ["**/dist/**", "docs/**"],
     options: { typeAware: true, typeCheck: false },
-    overrides: [{ files: ["src/**"], rules: { "typescript/no-explicit-any": "error" } }],
+    overrides: [
+      {
+        files: ["src/**"],
+        rules: {
+          "typescript/no-explicit-any": "error",
+          "typescript/no-unnecessary-condition": "error",
+        },
+      },
+    ],
   },
 });
 

@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vite-plus/test";
 import { exec } from "../src/exec.ts";
 
@@ -113,7 +114,14 @@ it.skipIf(process.platform === "win32")(
   async () => {
     vi.mocked(readFileSync).mockReturnValue(`NStgid:\t${process.pid}\n`);
     const fake = () =>
-      Object.assign(new EventEmitter(), { pid: 424242, exitCode: null, kill: () => true });
+      Object.assign(new EventEmitter(), {
+        pid: 424242,
+        exitCode: null,
+        kill: () => true,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
     try {
       const before = new Set(process.listeners("SIGTERM"));
       const first = fake();
