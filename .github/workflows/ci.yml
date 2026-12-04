@@ -45,6 +45,8 @@ jobs:
           retention-days: 7
       - name: Check
         run: pnpm check
+      # Vite Doctor fails on any error or warning in the docs app. Exceptions are documented at the affected lines.
+      - run: pnpm --filter fleethosts-docs check:doctor
       # Includes test/package.test.ts: the packed package names no program built on it, and every export loads.
       - name: Test
         run: pnpm test
