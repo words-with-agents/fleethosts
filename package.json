@@ -1,0 +1,67 @@
+{
+  "name": "fleethosts",
+  "version": "0.0.0",
+  "description": "Reach machines over ssh and Tailscale: resolve hosts and tags, run a command on each, and record the fleet a program last saw.",
+  "keywords": [
+    "fleet",
+    "hosts",
+    "remote",
+    "ssh",
+    "tailscale"
+  ],
+  "homepage": "https://github.com/words-with-agents/fleethosts#readme",
+  "bugs": "https://github.com/words-with-agents/fleethosts/issues",
+  "license": "MIT",
+  "author": "onmax",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/words-with-agents/fleethosts.git"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./exec": {
+      "types": "./dist/exec.d.mts",
+      "default": "./dist/exec.mjs"
+    },
+    "./places": {
+      "types": "./dist/places.d.mts",
+      "default": "./dist/places.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsdown",
+    "lint": "vp lint",
+    "fmt": "vp fmt",
+    "typecheck": "tsrs --noEmit",
+    "test": "vp test",
+    "publint": "publint",
+    "check": "vp check && pnpm typecheck",
+    "ready": "vp fmt && pnpm build && pnpm check && pnpm test",
+    "prepare": "vp config"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "publint": "catalog:",
+    "tsdown": "catalog:",
+    "tsrs": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "packageManager": "pnpm@12.16.1"
+}
