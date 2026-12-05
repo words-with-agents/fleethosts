@@ -21,8 +21,6 @@ export interface Places {
   readonly state: string;
   /** Per-user config: where `config.json` lives. */
   readonly config: string;
-  /** Read by the programs built on fleethosts, which keep an existing hook ownership key with it; fleethosts does not read it. */
-  readonly legacyHookMark?: string;
 }
 
 /** The environment variable `name` of the program: `<PROGRAM>_<name>`. */
