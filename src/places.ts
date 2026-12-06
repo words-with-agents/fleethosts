@@ -71,7 +71,7 @@ function standardState(program: string, installed?: string): string {
   return installed ?? join(homedir(), ".local", "state", program);
 }
 
-/** Resolve a program's folders from the environment, with an opt-in fallback to its installed state. */
+/** Resolve a program's folders from the environment, using the installed copy's state when one is given. */
 export function standardPlaces(program: string, installedState?: string): Places {
   return Object.freeze({
     program,
