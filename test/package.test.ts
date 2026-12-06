@@ -12,8 +12,8 @@ const specifiers = Object.keys(pkg.exports as Record<string, unknown>)
   .filter((key) => key !== "./package.json")
   .map((key) => `${pkg.name as string}${key.slice(1)}`);
 
-/** Programs built on fleethosts, and the earlier name of one of them. */
-const PROGRAM_NAMES = /fleetrc|loadsheet|skillfleet/i;
+/** Programs built on fleethosts. */
+const PROGRAM_NAMES = /fleetrc|loadsheet/i;
 /** The docs site's host, which the README links to; it names the domain, not a program. */
 const DOCS_HOST = "fleethosts.loadsheet.dev";
 

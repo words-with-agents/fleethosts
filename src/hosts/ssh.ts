@@ -28,10 +28,10 @@ const sshProgram = (places: Places) => {
 /**
  * The command that runs `script` with sh on a host. sshd hands it to the user's login shell, which
  * may be fish, where `\\` in single quotes is an escape, or tcsh, which refuses a newline in them,
- * so the script goes as base64. Older macOS decodes with -D.
+ * so the script goes as base64.
  */
 export const shCommand = (places: Places, script: string) =>
-  `sh -c 'e=${Buffer.from(script).toString("base64")}; if decoded=$(printf %s "$e" | base64 -d 2>/dev/null) || decoded=$(printf %s "$e" | base64 -D); then eval "$decoded"; else echo "${places.program}: could not decode the remote script with base64" >&2; exit 1; fi'`;
+  `sh -c 'e=${Buffer.from(script).toString("base64")}; if decoded=$(printf %s "$e" | base64 -d 2>/dev/null); then eval "$decoded"; else echo "${places.program}: could not decode the remote script with base64" >&2; exit 1; fi'`;
 
 /**
  * Runs `remoteCommand` on `host` over ssh, or says why ssh could not try: the name is not one ssh

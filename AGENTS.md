@@ -13,9 +13,10 @@ fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh:/
 
 ## Rules
 
+- **No backwards compatibility.** When a format, flag, name or behaviour changes, delete the old one in the same change: no alias, fallback, migration, redirect or deprecation period, and no comment, test or doc about what it used to be. Code that reads the user's installed framework version or another tool's current format is not compatibility code.
 - Zero runtime dependencies. It runs `ssh`, `tailscale`, `sh` and `node` from the machine, and `test/package.test.ts` fails on any `dependencies` field.
 - It names no program built on it. Every name it writes or reads under a program's name (`hosts.json`, `<PROGRAM>_SSH`, `<PROGRAM>_TAILSCALE`, temp folders) comes from the caller's `Places`. `test/package.test.ts` packs the package and fails when a packed file names one.
-- Callers moved here from another package by changing only import paths, so keep exported names and signatures stable; a change to one is a breaking change.
+- A change to an exported name or signature is a breaking change: put `!` in the commit title and delete the old name.
 - No test reaches a real host: `test/hosts-run.test.ts` stands a fake ssh in for it, and `test/tailscale.test.ts` fake Tailscale CLIs.
 - `docs/` is a separate Nuxt app with its own style. The root lint and format skip it; its build and Vite Doctor check it.
 
