@@ -166,11 +166,15 @@ The entries `recordHosts` wrote, or `undefined` when the file is missing, malfor
 ### sshRun
 
 ```ts
-function sshRun(places: Places, host: string, remoteCommand: string, timeoutMs: number):
-  Promise<{ run: ExecResult } | { error: string }>
+function sshRun(places: Places, host: string, remoteCommand: string, timeoutMs: number,
+  options?: { once?: SshOnce }): Promise<{ run: ExecResult } | { error: string }>
+
+interface SshOnce { input: string; connectTimeoutMs: number }
 ```
 
 Runs `remoteCommand` on `host` over ssh in batch mode, with stdin held open. Returns `error` when `host` fails `hostProblem` or ssh isn't installed.
+
+With `once`, stdin carries `input` as given and then ends, so a command can read one text, such as a pairing code, that stays out of argv. That mode also passes `-T`, `StrictHostKeyChecking=yes`, `ForwardAgent=no` and `ClearAllForwardings=yes`, and `connectTimeoutMs` sets the connect deadline apart from `timeoutMs`, which bounds the whole command.
 
 ### shCommand
 

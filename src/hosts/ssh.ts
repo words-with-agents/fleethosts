@@ -33,23 +33,48 @@ const sshProgram = (places: Places) => {
 export const shCommand = (places: Places, script: string) =>
   `sh -c 'e=${Buffer.from(script).toString("base64")}; if decoded=$(printf %s "$e" | base64 -d 2>/dev/null); then eval "$decoded"; else echo "${places.program}: could not decode the remote script with base64" >&2; exit 1; fi'`;
 
+/** `sshRun`'s one-shot mode: `input` is sent as given and stdin is then closed. */
+export interface SshOnce {
+  /** Sent on stdin, then EOF. Keep secrets here, never in the remote command. */
+  input: string;
+  /** Deadline for connecting; `timeoutMs` still bounds the whole command. */
+  connectTimeoutMs: number;
+}
+
 /**
  * Runs `remoteCommand` on `host` over ssh, or says why ssh could not try: the name is not one ssh
- * takes, or ssh is not installed. stdin gets one line and stays open, so a remote command can
- * watch it to learn that the connection dropped.
+ * takes, or ssh is not installed. By default stdin gets one line and stays open, so a remote
+ * command can watch it to learn that the connection dropped. With `once`, stdin carries `input`
+ * and then ends, no terminal is allocated, the host key must already be known, and nothing is
+ * forwarded.
  */
 export async function sshRun(
   places: Places,
   host: string,
   remoteCommand: string,
   timeoutMs: number,
+  { once }: { once?: SshOnce } = {},
 ): Promise<{ run: ExecResult } | { error: string }> {
   const problem = hostProblem(host);
   if (problem) return { error: problem };
   const { command, prefix, variable } = sshProgram(places);
   const args = [
     ...prefix,
-    ...sshOptions(timeoutMs),
+    ...(once
+      ? [
+          "-T",
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "StrictHostKeyChecking=yes",
+          "-o",
+          `ConnectTimeout=${Math.ceil(once.connectTimeoutMs / 1000)}`,
+          "-o",
+          "ForwardAgent=no",
+          "-o",
+          "ClearAllForwardings=yes",
+        ]
+      : sshOptions(timeoutMs)),
     // hostProblem already refuses a leading "-"; this keeps ssh from reading any host as an option.
     ...sshDestination(host),
     remoteCommand,
@@ -60,8 +85,7 @@ export async function sshRun(
     timeoutMs,
     maxOutput: 64 * 1024 * 1024,
     stderrHead: 64 * 1024,
-    input: "fleet\n",
-    holdStdin: true,
+    ...(once ? { input: once.input } : { input: "fleet\n", holdStdin: true }),
   });
   if (run.spawnError === "ENOENT") return { error: notInstalled(command, "ssh", variable) };
   return { run };

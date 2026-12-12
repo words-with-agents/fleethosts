@@ -10,7 +10,7 @@ export {
   stableCacheKey,
 } from "./hosts/resolve.ts";
 export { runOnHosts, type RunResult } from "./hosts/run.ts";
-export { shCommand, sshRoute, sshRun } from "./hosts/ssh.ts";
+export { shCommand, sshRoute, sshRun, type SshOnce } from "./hosts/ssh.ts";
 export {
   fleetSuggestions,
   type Tailnet,
