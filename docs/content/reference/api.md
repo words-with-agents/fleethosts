@@ -174,7 +174,7 @@ interface SshOnce { input: string; connectTimeoutMs: number }
 
 Runs `remoteCommand` on `host` over ssh in batch mode, with stdin held open. Returns `error` when `host` fails `hostProblem` or ssh isn't installed.
 
-With `once`, stdin carries `input` as given and then ends, so a command can read one text, such as a pairing code, that stays out of argv. That mode also passes `-T`, `StrictHostKeyChecking=yes`, `ForwardAgent=no` and `ClearAllForwardings=yes`, and `connectTimeoutMs` sets the connect deadline apart from `timeoutMs`, which bounds the whole command.
+With `once`, stdin carries `input` as given and then ends, so a command can read one text, such as a pairing code, that stays out of argv. This mode opens a fresh SSH connection and requires a known host key. It disables terminal allocation and agent, X11, and port forwarding. `connectTimeoutMs` sets the connect deadline apart from `timeoutMs`, which bounds the whole command.
 
 ### shCommand
 

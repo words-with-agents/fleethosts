@@ -14,7 +14,7 @@ interface Recorded {
   eof: boolean;
 }
 
-/** A fake ssh that records its argv and stdin, then exits at EOF, after `lingerMs`, or never. */
+/** A fake ssh that records argv and stdin, then exits at EOF, after a watchdog line, or never. */
 function fakeSsh(mode: "eof" | "linger" | "hang") {
   const root = scratch("fleethosts-ssh-");
   const script = join(root, "ssh.mjs");
@@ -22,15 +22,22 @@ function fakeSsh(mode: "eof" | "linger" | "hang") {
   writeFileSync(
     script,
     `#!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { createReadStream, writeFileSync } from "node:fs";
+const mode = ${JSON.stringify(mode)};
 const state = { argv: process.argv.slice(2), stdin: "", eof: false };
 const save = () => writeFileSync(${JSON.stringify(record)}, JSON.stringify(state));
 save();
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => { state.stdin += chunk; save(); });
-process.stdin.on("end", () => { state.eof = true; save(); if (${JSON.stringify(mode)} === "eof") process.exit(0); });
-if (${JSON.stringify(mode)} === "linger") setTimeout(() => process.exit(0), 400);
-else if (${JSON.stringify(mode)} === "hang") setTimeout(() => {}, 1e9);
+const stdin = createReadStream("", { fd: 0, encoding: "utf8" });
+let linger;
+stdin.on("data", (chunk) => {
+  state.stdin += chunk;
+  save();
+  if (mode === "linger" && !linger && state.stdin.includes("\\n")) {
+    linger = setTimeout(() => process.kill(process.pid), 400);
+  }
+});
+stdin.on("end", () => { state.eof = true; save(); if (mode === "eof") process.exit(0); });
+if (mode === "hang") setTimeout(() => {}, 1e9);
 `,
   );
   chmodSync(script, 0o755);
@@ -44,7 +51,7 @@ describe.skipIf(isWindows)("sshRun", () => {
   it("keeps the fleet watchdog line, an open stdin and the batch options by default", async () => {
     const read = fakeSsh("linger");
     const result = await sshRun(places(), "box", "true", 30_000);
-    expect(result).toHaveProperty("run");
+    expect(result).toHaveProperty("run.timedOut", false);
     const { argv, stdin, eof } = read();
     expect(argv).toEqual(["-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "--", "box", "true"]);
     expect(stdin).toBe("fleet\n");
@@ -57,7 +64,7 @@ describe.skipIf(isWindows)("sshRun", () => {
     const result = await sshRun(places(), "box", "pair", 120_000, {
       once: { input: secret, connectTimeoutMs: 10_000 },
     });
-    expect(result).toHaveProperty("run");
+    expect(result).toHaveProperty("run.code", 0);
     const { argv, stdin, eof } = read();
     expect(stdin).toBe(secret);
     expect(eof).toBe(true);
@@ -72,10 +79,15 @@ describe.skipIf(isWindows)("sshRun", () => {
     });
     expect(read().argv).toEqual([
       "-T",
+      "-S",
+      "none",
+      "-x",
       "-o",
       "BatchMode=yes",
       "-o",
       "StrictHostKeyChecking=yes",
+      "-o",
+      "StdinNull=no",
       "-o",
       "ConnectTimeout=10",
       "-o",

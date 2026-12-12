@@ -63,10 +63,15 @@ export async function sshRun(
     ...(once
       ? [
           "-T",
+          "-S",
+          "none",
+          "-x",
           "-o",
           "BatchMode=yes",
           "-o",
           "StrictHostKeyChecking=yes",
+          "-o",
+          "StdinNull=no",
           "-o",
           `ConnectTimeout=${Math.ceil(once.connectTimeoutMs / 1000)}`,
           "-o",
