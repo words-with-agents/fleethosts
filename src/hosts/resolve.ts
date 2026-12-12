@@ -470,22 +470,33 @@ export async function notInFleet(
     timeoutMs = 30_000,
   }: Pick<ResolveOptions, "remoteCommand" | "cached" | "timeoutMs">,
 ): Promise<string[]> {
-  const key = (entry: string) => {
+  // `exact` keeps the spelling ssh sees; `variant` folds it, so spellings of one machine meet.
+  const target = (entry: string) => {
     const { machine, user, port } = sshTarget(entry);
-    return [sshHostKey(machine), user, port].join("\0");
+    return {
+      exact: [sshHostKey(machine), user, port].join("\0"),
+      variant: [hostKey(machine), user, port].join("\0"),
+      bare: !user && !port,
+    };
   };
-  const bare = (entry: string) => {
-    const { user, port } = sshTarget(entry);
-    return !user && !port;
+  const named = new Set<string>();
+  /** The named hosts by `variant`, in fleet order: the spellings that may be one machine. */
+  const variants = new Map<string, string[]>();
+  const name = (entry: string) => {
+    const { exact, variant } = target(entry);
+    named.add(exact);
+    const group = variants.get(variant);
+    if (group) group.push(entry);
+    else variants.set(variant, [entry]);
   };
-  const names = entries.filter((entry) => !isTag(entry));
-  const named = new Set(names.map(key));
+  for (const entry of entries) if (!isTag(entry)) name(entry);
   const selectors = entries.filter(isTag);
   const tags = new Set(selectors.map((tag) => tag.toLowerCase()));
-  const candidates = wanted.filter((entry) => !isTag(entry) && !named.has(key(entry)));
+  const candidates = wanted.filter((entry) => !isTag(entry) && !named.has(target(entry).exact));
+  const bare = candidates.filter((entry) => target(entry).bare);
   const tagged = new Set<string>();
-  if (selectors.length && candidates.some(bare))
-    await resolveHosts(places, [...selectors, ...candidates.filter(bare)], {
+  if (selectors.length && bare.length)
+    await resolveHosts(places, [...selectors, ...bare], {
       remoteCommand,
       cached,
       timeoutMs,
@@ -520,18 +531,11 @@ export async function notInFleet(
       tags.add(tag);
       continue;
     }
-    if (named.has(key(entry)) || tagged.has(entry)) continue;
-    const { machine, user, port } = sshTarget(entry);
-    const variants = names.filter((name) => {
-      const other = sshTarget(name);
-      return (
-        user === other.user && port === other.port && hostKey(machine) === hostKey(other.machine)
-      );
-    });
-    if (await compare(entry, variants)) continue;
+    const { exact, variant } = target(entry);
+    if (named.has(exact) || tagged.has(entry)) continue;
+    if (await compare(entry, variants.get(variant) ?? [])) continue;
     missing.push(entry);
-    names.push(entry);
-    named.add(key(entry));
+    name(entry);
   }
   return missing;
 }
