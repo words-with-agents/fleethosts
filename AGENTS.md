@@ -1,6 +1,6 @@
 # fleethosts
 
-fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh://` URLs and Tailscale `tag:` entries), asks Tailscale for its peers, resolves entries to ssh targets (`resolveHosts`), runs a command on each (`runOnHosts`), and keeps the fleet a program last saw in `<state>/hosts.json` (`recordHosts`, `recordedHosts`). It also holds the process and naming layer other packages build on: `exec` and `places`. `docs/` is the docs site (fleethosts.loadsheet.dev), a separate Nuxt app on ViteHub Docs.
+fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh://` URLs and Tailscale `tag:` entries), asks Tailscale for its peers, resolves entries to ssh targets (`resolveHosts`), runs a command on each (`runOnHosts`), and keeps the fleet a program last saw in `<state>/hosts.json` (`recordHosts`, `recordedHosts`). It also holds the process and naming layer other packages build on: `exec` and `places`. `docs/` is the docs site (fleethosts.wordswithagents.com), a separate Nuxt app on ViteHub Docs.
 
 ## Entries
 
