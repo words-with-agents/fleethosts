@@ -14,8 +14,6 @@ const specifiers = Object.keys(pkg.exports as Record<string, unknown>)
 
 /** Programs built on fleethosts. */
 const PROGRAM_NAMES = /fleetrc|loadsheet/i;
-/** The docs site's host, which the README links to; it names the domain, not a program. */
-const DOCS_HOST = "fleethosts.loadsheet.dev";
 
 describe("the packed package", () => {
   let unpacked: string;
@@ -45,7 +43,7 @@ describe("the packed package", () => {
         return readFileSync(file, "utf8")
           .split("\n")
           .flatMap((line, at) =>
-            PROGRAM_NAMES.test(line.replaceAll(DOCS_HOST, ""))
+            PROGRAM_NAMES.test(line)
               ? [`${relative(unpacked, file)}:${at + 1}: ${line.trim().slice(0, 160)}`]
               : [],
           );

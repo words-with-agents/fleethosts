@@ -36,7 +36,7 @@ export default defineNuxtConfig({
   docs: {
     site: {
       name: 'fleethosts',
-      url: 'https://fleethosts.loadsheet.dev',
+      url: 'https://fleethosts.wordswithagents.com',
       description: 'Reach machines over ssh and Tailscale: resolve hosts and tags, run a command on each, and record the fleet a program last saw.',
       logo: { light: '/logo.svg' },
     },
@@ -70,7 +70,10 @@ export default defineNuxtConfig({
   nitro: {
     cloudflare: {
       wrangler: {
-        routes: [{ pattern: 'fleethosts.loadsheet.dev', custom_domain: true }],
+        routes: [
+          { pattern: 'fleethosts.wordswithagents.com', custom_domain: true },
+          { pattern: 'fleethosts.loadsheet.dev', custom_domain: true },
+        ],
         workers_dev: false,
         // The public key of the ViteHub Console link, so the Console's signed requests verify: app de0295c2 is
         // fleethosts.loadsheet.dev.

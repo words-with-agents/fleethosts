@@ -9,11 +9,11 @@
 
 <!-- /automd -->
 
-[![docs](https://comark-ui.onmax.me/badge.svg?label=docs&value=fleethosts.loadsheet.dev)](https://fleethosts.loadsheet.dev)
+[![docs](https://comark-ui.onmax.me/badge.svg?label=docs&value=fleethosts.wordswithagents.com)](https://fleethosts.wordswithagents.com)
 
 Reach machines over ssh and Tailscale: turn host names and Tailscale tags into targets, run a command on each, and record the fleet a program last saw. No runtime dependencies; it runs `ssh` and `tailscale` from the machine.
 
-[Docs](https://fleethosts.loadsheet.dev) · [Installation](https://fleethosts.loadsheet.dev/guide/installation) · [Hosts](https://fleethosts.loadsheet.dev/guide/hosts) · [Exec](https://fleethosts.loadsheet.dev/guide/exec) · [Places](https://fleethosts.loadsheet.dev/guide/places) · [API](https://fleethosts.loadsheet.dev/reference/api) · [For agents](https://fleethosts.loadsheet.dev/guide/agents)
+[Docs](https://fleethosts.wordswithagents.com) · [Installation](https://fleethosts.wordswithagents.com/guide/installation) · [Hosts](https://fleethosts.wordswithagents.com/guide/hosts) · [Exec](https://fleethosts.wordswithagents.com/guide/exec) · [Places](https://fleethosts.wordswithagents.com/guide/places) · [API](https://fleethosts.wordswithagents.com/reference/api) · [For agents](https://fleethosts.wordswithagents.com/guide/agents)
 
 ## Install
 
