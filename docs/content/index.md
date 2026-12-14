@@ -12,8 +12,7 @@ Name hosts and Tailscale tags. fleethosts turns them into ssh targets, runs one 
 
 #agents
 ```text
-Install fleethosts as a dependency.
-Read https://fleethosts.wordswithagents.com/guide/hosts, then run commands on our machines with resolveHosts and runOnHosts, passing standardPlaces("<our program>").
+Set up fleethosts to run a command across our machines using https://fleethosts.wordswithagents.com/guide/hosts
 ```
 
 #humans
