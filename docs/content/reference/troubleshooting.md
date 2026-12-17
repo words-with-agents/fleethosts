@@ -1,0 +1,48 @@
+---
+title: Troubleshooting
+description: Diagnose and fix the six fleethosts errors and missing-host symptoms whose messages do not state their own solution.
+navigation.order: 4
+icon: i-lucide-wrench
+---
+
+Causes and fixes for failures whose messages do not state the fix.
+
+## `could not verify an SSH route to the Tailscale peer`
+
+A `Host` block routes the peer through `ProxyCommand`, `ProxyJump` or another machine, or the 1,500 ms route budget expired.
+
+Add the host as a named entry. The tag's error row disappears only when `ssh -G` shows the named entry reaches that peer directly. Through `ProxyJump`, the machine appears twice: once run and once with this error.
+
+## `Permission denied (publickey)` or `Host key verification failed.`
+
+fleethosts runs `ssh` with `BatchMode=yes`, so `ssh` never prompts and exits at once.
+
+Load your key into an SSH agent, accept the host key once, and check:
+
+```sh
+ssh -o BatchMode=yes build-box true
+```
+
+## `no answer within <n> s`
+
+The host did not answer before `timeoutMs`. The machine is off, packets are dropped, or the handshake exceeded the deadline.
+
+Check `ssh build-box true` by hand, or pass a larger `timeoutMs`.
+
+## `<program>: could not decode the remote script with base64`
+
+fleethosts sends the remote script in base64, and the host lacks a working `base64`.
+
+Install `base64` on the host so `printf aGk= | base64 -d` succeeds.
+
+## `recordedHosts` returns `undefined`
+
+Another program wrote `hosts.json` with a different `places.config` or `places.state`, or the file is missing or malformed.
+
+Pass the same `state` and `config` paths in both programs.
+
+## A machine is missing from the results
+
+The target reached this machine while `here` was not `false`, or a tag skipped a peer with no usable address.
+
+Pass `{ here: false }` to run over `ssh` here, and check the `warnings` that `resolveHosts` returns.

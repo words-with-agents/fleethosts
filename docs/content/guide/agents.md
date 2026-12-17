@@ -1,11 +1,11 @@
 ---
-title: Coding agents
-description: Tell coding agents how your program reaches machines, and let them test it without a real host.
-navigation.order: 6
+title: Brief a coding agent and test without a host
+description: Brief coding agents on your fleet layout, test runOnHosts without a real host using a fake ssh script, and fetch Markdown docs.
+navigation.order: 5
 icon: i-lucide-bot
 ---
 
-A coding agent that works on a program built on fleethosts needs three facts: where the fleet is, how a run reports a dead machine, and how to test without one. Put them in `AGENTS.md`:
+Add this block to `AGENTS.md` so agents know the fleet path, failure shape, and offline test setup.
 
 ```md [AGENTS.md]
 ## Machines
@@ -17,9 +17,9 @@ A coding agent that works on a program built on fleethosts needs three facts: wh
   runs with Node.
 ```
 
-## Testing without a host
+## Test without a host
 
-`<PROGRAM>_SSH` names the ssh fleethosts runs. Point it at a script that runs the remote command on this machine:
+Point `MYTOOL_SSH` at a fake script; fleethosts passes `-o BatchMode=yes -o ConnectTimeout=<n> -- <host> <cmd>`.
 
 ```js [test/fake-ssh.mjs]
 import { spawnSync } from "node:child_process";
@@ -31,14 +31,37 @@ const [, command] = args;
 process.exit(spawnSync("sh", ["-c", command], { stdio: "inherit" }).status ?? 1);
 ```
 
-```ts
+Run with a temp `Places`:
+
+```ts [test/fleet.test.ts]
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runOnHosts } from "fleethosts";
+
+const root = mkdtempSync(join(tmpdir(), "mytool-test-"));
+const places = { program: "mytool", state: join(root, "state"), config: join(root, "config") };
 process.env.MYTOOL_SSH = new URL("./fake-ssh.mjs", import.meta.url).pathname;
-const [box] = await runOnHosts(places, [{ host: "box" }], ["echo", "hi"], 5_000, { here: false });
-// { host: "box", reachable: true, exitCode: 0, stdout: "hi\n", stderr: "" }
+
+const runs = await runOnHosts(places, [{ host: "build-box" }], ["echo", "hi"], 5_000, { here: false });
+console.log(JSON.stringify(runs, null, 2));
 ```
 
-Build the `Places` in a temporary folder, so a test never writes to the machine's own state.
+```json [Output]
+[
+  {
+    "host": "build-box",
+    "reachable": true,
+    "exitCode": 0,
+    "stdout": "hi\n",
+    "stderr": ""
+  }
+]
+```
 
-## Markdown copies
+Markdown copies sit at `/raw/<page>.md`; the index is `/llms.txt`.
 
-Every page on this site has a raw Markdown copy at `/raw/<page>.md`, such as `/raw/guide/hosts.md`, and a full index at `/llms.txt`.
+## Next
+
+- [Give your program its folders](/guide/places), temp `Places`.
+- [`fleethosts`](/reference/api), `RunResult` outcomes.

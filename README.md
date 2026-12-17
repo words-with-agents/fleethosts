@@ -13,7 +13,7 @@
 
 Reach machines over ssh and Tailscale: turn host names and Tailscale tags into targets, run a command on each, and record the fleet a program last saw. No runtime dependencies; it runs `ssh` and `tailscale` from the machine.
 
-[Docs](https://fleethosts.wordswithagents.com) · [Installation](https://fleethosts.wordswithagents.com/guide/installation) · [Hosts](https://fleethosts.wordswithagents.com/guide/hosts) · [Exec](https://fleethosts.wordswithagents.com/guide/exec) · [Places](https://fleethosts.wordswithagents.com/guide/places) · [API](https://fleethosts.wordswithagents.com/reference/api) · [For agents](https://fleethosts.wordswithagents.com/guide/agents)
+[Docs](https://fleethosts.wordswithagents.com) · [Quick start](https://fleethosts.wordswithagents.com/guide/installation) · [Hosts](https://fleethosts.wordswithagents.com/guide/hosts) · [Exec](https://fleethosts.wordswithagents.com/guide/exec) · [Places](https://fleethosts.wordswithagents.com/guide/places) · [API](https://fleethosts.wordswithagents.com/reference/api) · [Agents](https://fleethosts.wordswithagents.com/guide/agents)
 
 ## Install
 
@@ -38,7 +38,7 @@ envName(places, "SSH"); // "MYTOOL_SSH"
 
 ## `fleethosts`
 
-Check fleet entries, resolve them to targets, and run a command on each over ssh. A `tag:<name>` entry stands for every Tailscale machine with that tag.
+Check fleet entries, resolve them to targets, and run a command on each over ssh. A `tag:<name>` entry expands to every other machine with that tag.
 
 ```ts
 import {
@@ -64,7 +64,7 @@ for (const run of runs) console.log(run.host, run.exitCode, run.stdout);
 
 ## `fleethosts/exec`
 
-Run a command to completion without throwing on a non-zero exit, keeping the end of its output. A timeout or an aborted signal stops the command and what it started.
+Run a command to completion without throwing on non-zero exit, keeping the end of its output. A timeout kills the command; an aborted signal stops its process tree.
 
 ```ts
 import { exec, stopAll, withExecSignal } from "fleethosts/exec";

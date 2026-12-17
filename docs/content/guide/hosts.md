@@ -1,139 +1,108 @@
 ---
-title: Hosts
-description: Check fleet entries, expand Tailscale tags into machines, run one command on each over ssh, and record the fleet.
-navigation.order: 4
+title: Run a command on your machines
+description: Check fleet entries, resolve hosts and Tailscale tags, run one command on every machine, and record the fleet between runs.
+navigation.order: 2
 icon: i-lucide-server
 ---
 
-The `fleethosts` entry takes a list of fleet entries and runs a command on the machines they name.
+Validate fleet entries, run one command across every target at once, and save the fleet for later runs.
 
-```ts
-import { recordedHosts, resolveHosts, runOnHosts, standardPlaces } from "fleethosts";
+## Before you start
 
-const places = standardPlaces("mytool");
-const entries = recordedHosts(places) ?? ["vps", "tag:servers"];
-
-const runs = await runOnHosts(
-  places,
-  async (remoteCommand) => (await resolveHosts(places, entries, { remoteCommand })).targets,
-  ["df", "-h", "/"],
-);
-```
+Complete the [Quick start](/guide/installation) so you have a [`Places`](/guide/places) and working `ssh` access.
 
 ## Fleet entries
 
-A fleet entry is one of:
-
-| Entry | Example |
+| Form | Example |
 | --- | --- |
-| A host name or ssh_config alias | `vps` |
-| A user and host | `me@build.example.com` |
-| An IP address | `100.64.0.7`, `fd7a:115c::7` |
-| An ssh URL, with a port | `ssh://deploy@build.example.com:2222`, `ssh://[fd7a::7]:22` |
-| A Tailscale tag | `tag:servers` |
+| Host name or `ssh_config` alias | `build-box` |
+| User and host | `me@build.example.com` |
+| IPv4 or IPv6 address (no brackets) | `100.64.0.7`, `fd7a:115c::7` |
+| `ssh://[user@]host[:port]` (brackets for IPv6) | `ssh://deploy@build.example.com:2222`, `ssh://[fd7a::7]:22` |
+| Tailscale tag (`tag:` + letter, then letters, digits or dashes) | `tag:servers` |
 
-`fleetEntryProblem(entry)` says why an entry can't be used, or returns `undefined`:
+## Check entries
 
-```ts
+Call `fleetEntryProblem(entry)` on every entry before running. It returns a fix sentence or `undefined`. Any passing entry has no shell-splitting character and cannot be read by `ssh` as an option.
+
+```ts [check.ts]
 import { fleetEntryProblem } from "fleethosts";
 
-fleetEntryProblem("vps:2222");
-// '"vps:2222" has a port; write it as ssh://vps:2222'
-fleetEntryProblem("-oProxyCommand=x");
-// '"-oProxyCommand=x" starts with "-", so ssh would read it as an option'
-fleetEntryProblem("tag:1st");
-// '"tag:1st" is not a Tailscale tag: write tag: and then a letter followed by letters, digits or dashes, such as "tag:servers"'
+const entries = ["build-box", "me@100.64.0.7", "tag:servers"];
+const problems = entries.map(fleetEntryProblem).filter(Boolean);
 ```
 
-Nothing that passes the check is read by ssh as an option or split by a shell. `hostProblem` and `tagProblem` check one kind each, and `isTag` tells them apart.
-
-## Resolve entries to targets
-
-`resolveHosts(places, entries, options)` turns entries into `FleetTarget`s, the machines to run on.
-
-- A named host stays as written.
-- A `tag:` entry becomes every machine on the tailnet with that tag, except this one. Each gets its MagicDNS name, or its Tailscale IP when MagicDNS is off or the name doesn't work. Tags match without regard to case.
-- A host you named wins over a tag's match for the same machine, and the first tag wins over later ones. Distinct explicit SSH destinations, such as `deploy@box` and `admin@box` or different ports, can still produce separate runs on the same machine.
-
-It returns:
-
-| Field | What it holds |
-| --- | --- |
-| `targets` | The `FleetTarget`s to run on |
-| `warnings` | A tag that matches no machine, or a machine with no name or address ssh takes |
-| `enrollment` | Each entry's targets, or `null` when a tag skipped one of its machines |
-| `self` | This machine as Tailscale lists it, when Tailscale was asked |
-
-A target can't always be run on. Then it says why:
-
-- `offline: true`: Tailscale says the machine is offline, so ssh isn't tried.
-- `error`: the tag couldn't be expanded (Tailscale isn't installed, logged in or running), or no route was verified.
-
-Before it trusts a tag's machine, fleethosts asks `ssh -G` where your ssh config sends each name, and checks that the name resolves to that machine's Tailscale addresses. A `Host` block that sends a name through a proxy, or to another machine, fails that check, and the target gets the error `could not verify an SSH route to the Tailscale peer`.
-
-The check runs with the exact command ssh will run, because ssh's config can send a host elsewhere for one command. That is why `resolveHosts` needs `remoteCommand`, and why `runOnHosts` takes a resolver function: it builds the command, then hands it to your resolver.
+Use `hostProblem` or `tagProblem` to check one kind, and `isTag` to tell them apart.
 
 ## Run a command
 
-```ts
-runOnHosts(places, targets, argv, timeoutMs = 30_000, { here = true })
+`runOnHosts` takes targets, or a function that returns them. It builds the remote command and calls your function with it, because `resolveHosts` needs that exact command. Targets run in parallel, returning a `RunResult` each in order. With `here: true`, this machine comes first and a target reaching it gives no result. Each argument in `argv` is single-quoted over `ssh` and sent to `sh -c` as base64, so `fish` and `tcsh` login shells run it unchanged. Stdin is empty. On this machine it runs directly from your home folder.
+
+```ts [run.ts]
+import { resolveHosts, runOnHosts, standardPlaces } from "fleethosts";
+
+const places = standardPlaces("mytool");
+const runs = await runOnHosts(
+  places,
+  async (remoteCommand) =>
+    (await resolveHosts(places, ["build-box", "old-box"], { remoteCommand })).targets,
+  ["uptime", "-p"],
+  30_000,
+  { here: false },
+);
+console.log(JSON.stringify(runs, null, 2));
 ```
 
-`targets` is a `FleetTarget[]`, or a function that gets the remote command and returns them. `argv` is the command and its arguments; each one is quoted for the remote shell. Every machine runs it at the same time.
-
-Each machine gives one `RunResult`:
-
-```ts
-interface RunResult {
-  host: string;
-  reachable: boolean;
-  exitCode?: number;
-  stdout: string;
-  stderr: string;
-  error?: string;
-  truncated?: true;
-}
+```json [Output]
+[
+  {
+    "host": "build-box",
+    "reachable": true,
+    "exitCode": 0,
+    "stdout": "up 1 week, 5 days, 3 hours, 39 minutes\n",
+    "stderr": ""
+  },
+  {
+    "host": "old-box",
+    "reachable": false,
+    "stdout": "",
+    "stderr": "",
+    "error": "ssh: connect to host 127.0.0.1 port 22623: Connection refused"
+  }
+]
 ```
 
-| Result | `reachable` | `exitCode` | `error` |
-| --- | --- | --- | --- |
-| The command exited | `true` | its code | none |
-| The command was still running at the deadline | `true` | none | `timed out after 30 s, so the command was told to stop` |
-| The connection dropped | `true` | none | `the connection dropped before the command finished` |
-| ssh got no answer | `false` | none | `no answer within 30 s`, or ssh's last lines |
-| Offline in Tailscale, or a bad target | `false` | none | why |
-
-Read `exitCode` only when it is there. A machine that didn't answer has no exit code, so it never reads as a failed command.
-
-ssh runs with `BatchMode=yes`, so a host that asks for a password is unreachable. The script goes to the host's login shell as base64, so fish and tcsh run it like sh.
-
-### This machine
-
-With `here: true`, the default, the command also runs on this machine, from the home folder, and its result comes first under `hostname()`. A target that turns out to be this machine is then left out, whatever it is called: an ssh alias, a MagicDNS name and an IP all can be. Each host checks for a folder this run made, which only this user on this machine owns.
-
-| `here` | Runs here | Targets that are this machine |
-| --- | --- | --- |
-| `true` | yes | left out |
-| `"leave out"` | no | left out |
-| `false` | no | run like any host |
-
-### Stopping
-
-A command still running at `timeoutMs` is stopped, with what it started. Over ssh, the command runs in its own process group (from `setsid`, or `perl` on macOS) and watches its stdin. When the connection drops, the group gets `SIGTERM`, then `SIGKILL` two seconds later. A command that traps `SIGTERM` still stops.
-
-Output is kept up to 64 MiB per stream. Past that, `truncated` is `true` and only the end is kept.
+Read `exitCode` only when it is present. Otherwise `error` says why; see every outcome and the `here` option in [`fleethosts`](/reference/api#runonhosts).
 
 ## Record the fleet
 
-`recordHosts(places, entries)` writes the entries to `<state>/hosts.json`, replacing it whole. `recordedHosts(places)` reads them back.
+`recordHosts(places, entries)` creates `places.state` if missing and atomically replaces `<state>/hosts.json`. `recordedHosts(places)` reads the entries back so a second program with the same `state` and `config` folders can reuse them.
 
-```ts
+```ts [record.ts]
+import { recordedHosts, recordHosts, standardPlaces } from "fleethosts";
+
+const places = standardPlaces("mytool");
 recordHosts(places, ["vps", "tag:servers"]);
-recordedHosts(places); // ["vps", "tag:servers"]
+const entries = recordedHosts(places) ?? [];
 ```
 
-`recordedHosts` returns `undefined` when there is no file, the file is malformed, or another config folder wrote it. An empty list is a fleet with no hosts, which is not the same as no record. The record lets a second program run on the fleet the first one last saw.
+The file holds version `1`, the SHA-256 of the resolved `places.config` path, and the entries:
 
-## Tailscale
+```json [hosts.json]
+{
+  "version": 1,
+  "profile": "3d23b9e639569929d9b0cdf13e2f03bcbd05601b8218b0b36895e8c71969d48b",
+  "hosts": [
+    "vps",
+    "tag:servers"
+  ]
+}
+```
 
-`tailnet(places)` lists the other machines on the tailnet, from `tailscale status --json`. When `tailscale` isn't on `PATH`, fleethosts looks where the installers put it: Homebrew and the Mac app on macOS, Program Files on Windows. `<PROGRAM>_TAILSCALE` names another CLI and turns that search off.
+`recordedHosts` returns `undefined` when the file is missing, malformed, or written for another `places.config`. An empty recorded fleet returns `[]`.
+
+## Next
+
+- [Targets](/concepts/targets), how named hosts, tags and route checks produce targets.
+- [Timeouts and cancels](/concepts/stopping), what stops at `timeoutMs` here and over `ssh`.
+- [`fleethosts`](/reference/api), every option, `here` mode and `RunResult` outcome.
