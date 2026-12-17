@@ -20,13 +20,13 @@ flowchart LR
 
 ## Named hosts and tags
 
-Named hosts stay as written. A `tag:` expands to every tailnet machine with that tag, leaving out this machine. Tags ignore case.
+Named hosts stay as written. A `tag:` expands to every tailnet machine with that tag except this machine. Tags ignore case.
 
 An online peer gets its MagicDNS name when MagicDNS is on and its route passes, or a verified Tailscale IP. Offline peers get `offline: true` without route checks. When Tailscale fails, each tag becomes one target with `host` and `via` set to the tag, and `error` to Tailscale's message.
 
 ## Which entry wins
 
-Duplicate names get one target. Case or trailing-dot variants (same written user and port) share a target when `ssh -G` gives one endpoint. Aliases of one machine merge only when a tag matches a peer or `cached` lists both. A named host beats a tag when `ssh -G` and DNS confirm it reaches that peer alone. Between tags, the first wins. Distinct users or ports stay separate.
+Duplicate names get one target. Entries with the same written user and port share a target when `ssh -G` gives one endpoint. It runs for case or trailing-dot variants and `cached` hosts. When a tag matches a peer it runs for every named host, and names reaching one peer merge. A named host beats a tag when `ssh -G` and DNS confirm it reaches that peer alone. Between tags, the first wins.
 
 ## The route check
 
@@ -36,10 +36,10 @@ Routes pass only when every resolved IP belongs to that peer. `ProxyCommand`, `P
 
 ## This machine and limits
 
-Unless `here` is `false`, `runOnHosts` creates `<tmpdir>/<program>-run-XXXXXX` for the run and removes it after. Each host checks `[ -O <folder> ]` and `uname -n` against `hostname()`; matches are left out.
+Unless `here` is `false`, `runOnHosts` creates `<tmpdir>/<program>-run-XXXXXX` and removes it after. Each host checks `[ -O <folder> ]` and `uname -n` against `hostname()`; matches are left out.
 
 - **Tailscale:** asked once: up to 10 s for tags, or `min(1500, timeoutMs)` ms when only `cached` hosts need it.
-- **Route check:** `min(1500, timeoutMs)` ms budget; each `ssh -G` gets up to half, and DNS gets the remainder (at least half).
+- **Route check:** `min(1500, timeoutMs)` ms budget; each `ssh -G` gets up to half, and DNS the remainder (at least half).
 
 ## Related
 
