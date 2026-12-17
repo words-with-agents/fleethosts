@@ -26,7 +26,7 @@ An online peer gets its MagicDNS name when MagicDNS is on and its route passes, 
 
 ## Which entry wins
 
-Duplicate names get one target. Entries with the same written user and port share a target when `ssh -G` gives one endpoint. It runs for case or trailing-dot variants and `cached` hosts. When a tag matches a peer it runs for every named host, and names reaching one peer merge. A named host beats a tag when `ssh -G` and DNS confirm it reaches that peer alone. Between tags, the first wins.
+Duplicate names get one target. `ssh -G` checks case or trailing-dot variants and `cached` hosts. When a tag matches, it checks all names. Names with matching written and effective users and ports merge by endpoint, or by verified peer when a tag matches. A named host beats a tag when `ssh -G` and DNS confirm it reaches that peer alone. Between tags, the first wins.
 
 ## The route check
 
