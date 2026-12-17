@@ -44,7 +44,7 @@ export default defineNuxtConfig({
     start: {
       section: 'guide',
       links: [
-        { label: 'Guide', to: '/guide' },
+        { label: 'Guide', to: '/guide/installation' },
         { label: 'API', to: '/reference/api' },
       ],
     },

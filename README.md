@@ -38,7 +38,7 @@ envName(places, "SSH"); // "MYTOOL_SSH"
 
 ## `fleethosts`
 
-Check fleet entries, resolve them to targets, and run a command on each over ssh. A `tag:<name>` entry stands for every Tailscale machine with that tag.
+Check fleet entries, resolve them to targets, and run a command on each over ssh. A `tag:<name>` entry expands to every other machine with that tag.
 
 ```ts
 import {
@@ -64,7 +64,7 @@ for (const run of runs) console.log(run.host, run.exitCode, run.stdout);
 
 ## `fleethosts/exec`
 
-Run a command to completion without throwing on a non-zero exit, keeping the end of its output. A timeout or an aborted signal stops the command and what it started.
+Run a command to completion without throwing on non-zero exit, keeping the end of its output. A timeout kills the command; an aborted signal stops its process tree.
 
 ```ts
 import { exec, stopAll, withExecSignal } from "fleethosts/exec";

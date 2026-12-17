@@ -26,6 +26,7 @@ fleethosts reaches machines: it checks fleet entries (hosts, `user@host`, `ssh:/
 - `runOnHosts` reads its own `answered` and `exit` lines from ssh's stderr, behind a random word. A change to the remote script in `src/hosts/run.ts` must keep those lines and `stoppable`'s process group, or a host reads as unreachable or a stubborn command outlives the deadline. `test/hosts-run.test.ts` pins both.
 - The remote script goes as base64 through `shCommand`, because fish and tcsh mangle quotes and newlines. Don't send it as plain text.
 - The docs pages (`docs/content`) quote signatures, defaults and error messages from `src/`. A change to one changes those pages.
+- `docs/STRUCTURE.md` lists every docs page with its kind, its word budget and what it holds. Read it before you add or move a page, and keep a fact on the one page that holds it.
 
 ## Quick checks
 

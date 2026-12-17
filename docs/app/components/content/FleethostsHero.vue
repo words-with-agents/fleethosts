@@ -72,7 +72,7 @@ function onTabKey(event: KeyboardEvent, index: number) {
       </div>
     </div>
 
-    <div class="fh-term" role="group" aria-label="A run on three machines">
+    <div class="fh-term" role="group" aria-label="A run on two machines">
       <div class="fh-term-bar">
         <span class="fh-term-lights" aria-hidden="true"><i /><i /><i /></span>
         <span class="fh-term-title">uptime.ts</span>

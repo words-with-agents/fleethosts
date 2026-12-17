@@ -1,49 +1,24 @@
 ---
-title: JavaScript API
-description: "Reference for fleethosts' four entries: fleethosts, fleethosts/exec, fleethosts/places and fleethosts/hash, with every function and type."
+title: fleethosts
+description: "API reference for the fleethosts entry: entry validation, target resolution, runOnHosts, RunResult outcomes, SSH and Tailscale helpers."
 navigation.order: 1
 icon: i-lucide-braces
 ---
 
-fleethosts has four entries. Every function that reads or writes a program's files takes a [`Places`](#places) first.
+Four entries: `fleethosts` (also re-exporting `Places` and `standardPlaces`), [`fleethosts/exec`](/reference/exec), [`fleethosts/places`](/reference/places), and [`fleethosts/hash`](/reference/places#sha256). File functions take `Places` first.
 
-## fleethosts
-
-Fleet entries, Tailscale, ssh, and running a command on many machines. It also exports `Places` and `standardPlaces` from `fleethosts/places`.
-
-### fleetEntryProblem
+## `fleetEntryProblem`, `hostProblem`, `tagProblem`, `isTag`
 
 ```ts
 function fleetEntryProblem(entry: string): string | undefined
-```
-
-Why a fleet entry can't be used, or `undefined` when it can. Calls `tagProblem` for an entry that starts with `tag:`, and `hostProblem` for any other.
-
-### hostProblem
-
-```ts
 function hostProblem(host: string): string | undefined
-```
-
-Why `host` can't be handed to ssh, or `undefined`. It takes `host`, `user@host`, an IP address, an ssh_config alias, and `ssh://[user@]host[:port]`, with brackets around an IPv6 host. It refuses a leading `-` and a `host:port` without `ssh://`.
-
-### tagProblem
-
-```ts
 function tagProblem(entry: string): string | undefined
-```
-
-Why `entry` isn't a Tailscale tag, or `undefined`. A tag is `tag:`, a letter, then letters, digits or dashes.
-
-### isTag
-
-```ts
 function isTag(entry: string): boolean
 ```
 
-Whether `entry` starts with `tag:`.
+Validate entries; see [Check entries](/guide/hosts#check-entries). For `tag:` entries `fleetEntryProblem` calls `tagProblem`, else `hostProblem`; `isTag` checks the prefix.
 
-### resolveHosts
+## `resolveHosts`
 
 ```ts
 function resolveHosts(places: Places, entries: readonly string[], options: ResolveOptions): Promise<{
@@ -54,21 +29,28 @@ function resolveHosts(places: Places, entries: readonly string[], options: Resol
 }>
 ```
 
-The SSH targets `entries` stand for. Named hosts stay as written; each `tag:` becomes every other tailnet machine with that tag, at a MagicDNS name or Tailscale IP that ssh's config is verified to send to that machine. An explicit entry takes precedence over a tag match for the same machine, and the first matching tag takes precedence over later tags. Explicit entries with different SSH users or ports can still produce separate targets on the same machine. `enrollment` maps each entry to its targets, or to `null` when a tag skipped one of its machines. See [Resolve entries to targets](/guide/hosts#resolve-entries-to-targets).
+Resolve entries to targets; see [Targets](/concepts/targets).
 
-### ResolveOptions
-
-| Option | Type | What it does |
+| Field | Type | Description |
 | --- | --- | --- |
-| `remoteCommand` | `string` | The command ssh will run, used to check where ssh's config sends each name. Required. |
-| `cached` | `Record<string, CachedPeer>` | What earlier runs learned, by `cacheKey` |
-| `addresses` | `(name: string) => Promise<string[]>` | How a name resolves to addresses. Defaults to the OS resolver. |
-| `timeoutMs` | `number` | Defaults to `30_000` |
-| `retryRoutes` | `boolean` | Give each Tailscale peer an `initRetryRoute` |
-| `dryRun` | `boolean` | Nothing will run, so no `refreshPeer` is set |
-| `coveredByTags` | `Set<string>` | Gets each named host a tag's machine already covers |
+| `targets` | `FleetTarget[]` | Machines to run on |
+| `warnings` | `string[]` | Unmatched tags or peers without usable addresses |
+| `enrollment` | `Map<string, FleetTarget[] \| null>` | Targets per entry; `null` if skipped; omitted for unmatched or failed tags |
+| `self` | `Tailnet["self"]` | Present when Tailscale answered |
 
-### FleetTarget
+### `ResolveOptions`
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `remoteCommand` | `string` | required | Exact command for `ssh -G` |
+| `cached` | `Readonly<Record<string, CachedPeer>>` | `{}` | Prior peers by stable `cacheKey` (`destinations` checked for named hosts) |
+| `addresses` | `(name: string) => Promise<string[]>` | OS resolver | Custom DNS lookup |
+| `timeoutMs` | `number` | `30_000` | Caps route-check budget |
+| `retryRoutes` | `boolean` | `false` | Adds `initRetryRoute` to peer targets |
+| `dryRun` | `boolean` | `false` | Skips tag `refreshPeer` (`taggedHost`); cached named hosts reaching one peer still get `refreshPeer` |
+| `coveredByTags` | `Set<string>` | none | Filled with bare named hosts covered by a tag (same user and port) |
+
+### `FleetTarget`
 
 ```ts
 interface FleetTarget {
@@ -83,28 +65,26 @@ interface FleetTarget {
 }
 ```
 
-A machine to run on. `via` is the tag it came from. `offline` means Tailscale says it is offline; `error` says why it can't be run on. `cacheKey` names a tag's machine across runs; `endpoint`, `initRetryRoute` and `refreshPeer` let a program keep routes between runs.
+| Field | Description |
+| --- | --- |
+| `host` | SSH destination (or tag on Tailscale failure) |
+| `via` | Tag that produced the target |
+| `offline` | `true` when peer is offline |
+| `error` | Why `runOnHosts` skips `ssh` |
+| `cacheKey` | Peer ID across runs |
+| `endpoint` | Route ID; set only when `stableCacheKey(cacheKey)` is `true` |
+| `initRetryRoute`, `refreshPeer` | Route-caching hooks; fleethosts stores neither |
 
-### CachedPeer
-
-```ts
-interface CachedPeer {
-  destinations?: readonly string[];
-  endpoint?: string;
-}
-```
-
-What a run learned about a Tailscale peer, kept under its `cacheKey`.
-
-### stableCacheKey
+## `CachedPeer` and `stableCacheKey`
 
 ```ts
+interface CachedPeer { destinations?: readonly string[]; endpoint?: string }
 function stableCacheKey(key: string): boolean
 ```
 
-Whether a `cacheKey` names a peer by its Tailscale ID, which stays when its addresses change.
+`CachedPeer` stores learned destinations and endpoints. `stableCacheKey` is `true` for Tailscale ID keys (`tag-peer:id:`).
 
-### notInFleet
+## `notInFleet`
 
 ```ts
 function notInFleet(
@@ -115,9 +95,9 @@ function notInFleet(
 ): Promise<string[]>
 ```
 
-The entries of `wanted` that `entries` don't cover yet. A host is covered when it is named, or, with no user or port, when one of the fleet's tags reaches it. A tag is covered when the fleet has it.
+Returns deduplicated `wanted` entries not covered by `entries` (`timeoutMs`: `30_000`). Hosts match by name, `ssh -G` endpoint (`min(750, timeoutMs)` ms), or tag (bare hosts); tags ignore case.
 
-### runOnHosts
+## `runOnHosts`
 
 ```ts
 function runOnHosts(
@@ -129,252 +109,81 @@ function runOnHosts(
 ): Promise<RunResult[]>
 ```
 
-Runs `argv` on every target over ssh at once, and on this machine when `here` is `true`, the default. `timeoutMs` defaults to `30_000`. A target that is this machine is left out unless `here` is `false`. See [Run a command](/guide/hosts#run-a-command).
+Runs `argv` in parallel (`timeoutMs`: `30_000`, bounding connect and run; throwing resolver rejects). See [Run a command](/guide/hosts#run-a-command) and [Timeouts and cancels](/concepts/stopping).
 
-### RunResult
+| `here` | Runs here | Targets matching this machine |
+| --- | --- | --- |
+| `true` (default) | Yes (first, `hostname()`) | Left out |
+| `"leave out"` | No | Left out |
+| `false` | No | Run over `ssh` |
 
-```ts
-interface RunResult {
-  host: string;
-  reachable: boolean;
-  exitCode?: number;
-  stdout: string;
-  stderr: string;
-  error?: string;
-  truncated?: true;
-}
-```
+### `RunResult`
 
-What one machine gave. `exitCode` is there only when the command exited; otherwise `error` says why.
+| Field | Type | Description |
+| --- | --- | --- |
+| `host` | `string` | Target host or `hostname()` |
+| `reachable` | `boolean` | `true` here or if host answered |
+| `exitCode` | `number \| undefined` | Present only when exited |
+| `stdout` | `string` | Tail up to 64 MiB |
+| `stderr` | `string` | Tail up to 64 MiB; over `ssh`, also first 64 KiB before `[...]` |
+| `error` | `string \| undefined` | Present when `exitCode` is absent |
+| `truncated` | `true \| undefined` | `true` past 64 MiB |
 
-### recordHosts
+### Outcomes
+
+| Outcome | `reachable` | `exitCode` | `error` |
+| --- | --- | --- | --- |
+| Command exited | `true` | code | none |
+| Missing or unrunnable (here) | `true` | `127` / `126` | none (`<cmd>: command not found` or `<err>` on stderr) |
+| Timed out (here) | `true` | none | `timed out after <n> s, so the command was stopped` |
+| Timed out (`ssh`) | `true` | none | `timed out after <n> s, so the command was told to stop` |
+| Signal ended command (here) | `true` | none | `the command ended on a signal` |
+| Connection dropped | `true` | none | `the connection dropped before the command finished` |
+| `ssh` timed out | `false` | none | `no answer within <n> s` |
+| `ssh` exited early | `false` | none | last 3 stderr lines, or `ssh exited <code>` |
+| Offline in Tailscale | `false` | none | `offline in Tailscale` |
+| Unverified peer route | `false` | none | `could not verify an SSH route to the Tailscale peer` |
+| Tag Tailscale could not expand | `false` | none | Tailscale's message (e.g. ``Tailscale is stopped; run `tailscale up` ``) |
+| Bad `host` or missing `ssh` | `false` | none | `hostProblem` or missing-`ssh` message |
+
+## `recordHosts` and `recordedHosts`
 
 ```ts
 function recordHosts(places: Places, entries: readonly string[]): void
-```
-
-Writes `entries` to `<places.state>/hosts.json`, replacing it whole through a temporary file.
-
-### recordedHosts
-
-```ts
 function recordedHosts(places: Places): string[] | undefined
 ```
 
-The entries `recordHosts` wrote, or `undefined` when the file is missing, malformed, or was written with another `places.config`.
+Writes and reads `<state>/hosts.json`; see [Record the fleet](/guide/hosts#record-the-fleet).
 
-### sshRun
+## `sshRun`, `shCommand`, `sshRoute`
 
 ```ts
-function sshRun(places: Places, host: string, remoteCommand: string, timeoutMs: number,
-  options?: { once?: SshOnce }): Promise<{ run: ExecResult } | { error: string }>
-
 interface SshOnce { input: string; connectTimeoutMs: number }
-```
-
-Runs `remoteCommand` on `host` over ssh in batch mode, with stdin held open. Returns `error` when `host` fails `hostProblem` or ssh isn't installed.
-
-With `once`, stdin carries `input` as given and then ends, so a command can read one text, such as a pairing code, that stays out of argv. This mode opens a fresh SSH connection and requires a known host key. It disables terminal allocation and agent, X11, and port forwarding. `connectTimeoutMs` sets the connect deadline apart from `timeoutMs`, which bounds the whole command.
-
-### shCommand
-
-```ts
+function sshRun(places: Places, host: string, remoteCommand: string, timeoutMs: number, options?: { once?: SshOnce }): Promise<{ run: ExecResult } | { error: string }>
 function shCommand(places: Places, script: string): string
+function sshRoute(places: Places, host: string, remoteCommand: string, timeoutMs: number, budget: number): Promise<{ endpoint?: string; route?: string }>
 ```
 
-A command that runs `script` with `sh` on a host, sent as base64 so any login shell passes it on unchanged.
+| Function | Description |
+| --- | --- |
+| `sshRun` | Batch mode, open stdin, 64 MiB caps, 64 KiB `stderrHead`; `{ error }` on bad `host` or missing `ssh`. With `once`: sends `input` then closes stdin, fresh connection, known host keys, no terminal or forwarding, `connectTimeoutMs` for `ConnectTimeout`. |
+| `shCommand` | Wraps `script` in base64 for `sh -c`. |
+| `sshRoute` | Queries `ssh -G` within `budget` ms for `endpoint` (host, user, port) and `route` (endpoint and address family); `{}` on timeout, error, bad hostname or proxy. |
 
-### sshRoute
-
-```ts
-function sshRoute(places: Places, host: string, remoteCommand: string, timeoutMs: number, budget: number):
-  Promise<{ endpoint?: string; route?: string }>
-```
-
-The endpoint (machine, user and port) and route (endpoint and address family) ssh's config gives `host` for `remoteCommand`, from `ssh -G`. Each is `undefined` when ssh can't say within `budget` milliseconds or goes through a proxy.
-
-### tailnet
+## `tailnet`, `tailscaleStatus`, `tailscaleFallbacks`, `fleetSuggestions`
 
 ```ts
+interface TailscalePeer { id?: string; host: string; dns: string; ips: string[]; tags: string[]; online: boolean }
+interface Tailnet { peers: TailscalePeer[]; magicDNS: boolean; self?: { dns: string; tags: string[] } }
 function tailnet(places: Places, timeoutMs?: number): Promise<Tailnet | { error: string }>
-```
-
-The other machines on the tailnet, from `tailscale status --json`. `timeoutMs` defaults to `10_000`.
-
-### Tailnet and TailscalePeer
-
-```ts
-interface Tailnet {
-  peers: TailscalePeer[];
-  magicDNS: boolean;
-  self?: { dns: string; tags: string[] };
-}
-
-interface TailscalePeer {
-  id?: string;
-  host: string;
-  dns: string;
-  ips: string[];
-  tags: string[];
-  online: boolean;
-}
-```
-
-`host` is the first label of the MagicDNS name. `dns` is the full name without the trailing dot, or `""`.
-
-### tailscaleStatus
-
-```ts
-function tailscaleStatus(places: Places, args: readonly string[], timeoutMs: number, fallbacks?: string[]):
-  Promise<{ status: Record<string, unknown> } | { error: string }>
-```
-
-`tailscale status --json` with `args`, parsed. Runs the CLI `<PROGRAM>_TAILSCALE` names. With no such variable it runs `tailscale`, then each of `fallbacks` while none is found. The error says when Tailscale isn't installed, logged in or running.
-
-### tailscaleFallbacks
-
-```ts
+function tailscaleStatus(places: Places, args: readonly string[], timeoutMs: number, fallbacks?: string[]): Promise<{ status: Record<string, unknown> } | { error: string }>
 function tailscaleFallbacks(platform?: NodeJS.Platform, env?: NodeJS.ProcessEnv): string[]
-```
-
-Where Tailscale's installers put the CLI: Homebrew and the Mac app on macOS, Program Files on Windows, nothing on Linux.
-
-### fleetSuggestions
-
-```ts
 function fleetSuggestions(places: Places): Promise<{ named: TailscalePeer[]; taggable: TailscalePeer[] }>
 ```
 
-Peers whose name ssh takes, and peers a tag could reach. Both are empty when Tailscale can't answer.
-
-## fleethosts/exec
-
-### exec
-
-```ts
-function exec(command: string, args: readonly string[], options?: ExecOptions): Promise<ExecResult>
-```
-
-Runs a command to the end. Never throws on a non-zero exit. Rejects with the signal's reason when `options.signal`, or a job's, aborts. See [Exec](/guide/exec) for the options and fields.
-
-### withExecSignal
-
-```ts
-function withExecSignal<T>(signal: AbortSignal, work: (settled: () => Promise<void>) => T): T
-```
-
-Gives `signal` to every `exec` inside `work`. `settled()` waits for all of them.
-
-### execSignal
-
-```ts
-function execSignal(signal?: AbortSignal): AbortSignal | undefined
-```
-
-`signal` joined with the current job's, either one, or `undefined`.
-
-### stopAll
-
-```ts
-function stopAll(): void
-```
-
-Stops the commands `exec` is still tracking, following [What gets stopped](/guide/exec#what-gets-stopped). With default `exec()` options and no job signal on macOS or Linux, only the direct child is killed; its descendants may survive.
-
-### git and gitOut
-
-```ts
-function git(args: readonly string[], options?: {
-  cwd?: string; timeoutMs?: number; allowFail?: boolean; input?: string;
-  indexFile?: string; noFetch?: boolean; signal?: AbortSignal; keepTerminal?: boolean;
-}): Promise<ExecResult>
-
-function gitOut(args: readonly string[], cwd?: string): Promise<string>
-```
-
-Runs git without prompts. Throws `GitError` on a non-zero exit unless `allowFail`. `gitOut` returns stdout, trimmed.
-
-### GitError
-
-```ts
-class GitError extends Error {
-  readonly args: readonly string[];
-  readonly result: ExecResult;
-}
-```
-
-### program and notInstalled
-
-```ts
-function program(variable: string, fallback: string): { command: string; prefix: string[] }
-function notInstalled(command: string, fallback: string, variable: string): string
-```
-
-`program` returns `fallback`, or the program `variable` names; a `.js` or `.mjs` file runs with Node through `prefix`. `notInstalled` writes the error for a missing one.
-
-### hasControllingTerminal
-
-```ts
-function hasControllingTerminal(): boolean
-```
-
-Whether this process can open `/dev/tty`. Always `false` on Windows.
-
-## fleethosts/places
-
-### Places
-
-```ts
-interface Places {
-  readonly program: string;
-  readonly state: string;
-  readonly config: string;
-}
-```
-
-### standardPlaces
-
-```ts
-function standardPlaces(program: string, installedState?: string): Places
-```
-
-A program's folders from XDG variables and the platform's defaults, frozen. See [Places](/guide/places#where-the-folders-go).
-
-### installedStateDir
-
-```ts
-function installedStateDir(): string | undefined
-```
-
-The state folder when the running script is `<state>/app/cli.mjs`.
-
-### envName
-
-```ts
-function envName(places: Places, name: string): string
-```
-
-`<PROGRAM>_<name>`, with the program upper-cased and other characters turned into `_`.
-
-### placePaths
-
-```ts
-function placePaths(source: Places | (() => Places)): {
-  config(): string; state(): string; hosts(): string; fleet(): string; lock(): string;
-  lastRun(): string; mergeRecovery(): string; initPending(): string; sessions(): string;
-  store(source: string): string; cache(): string; backup(): string; app(): string; bin(): string;
-  logs(): string; hookAttempt(): string; hookRan(agent: string): string; hookEnv(): string;
-}
-```
-
-Paths in a program's folders. `config()` is `<config>/config.json`; the rest sit in `state`, such as `hosts()` at `<state>/hosts.json` and `lock()` at `<state>/sync.lock`.
-
-## fleethosts/hash
-
-### sha256
-
-```ts
-function sha256(data: string | Uint8Array): string
-```
-
-The SHA-256 of `data` as lowercase hex. `recordedHosts` uses it to tell which `places.config` wrote the fleet. It is its own entry so a program that never hashes loads neither it nor the hosts code, and it loads `node:crypto` on first use.
+| Function | Description |
+| --- | --- |
+| `tailnet` | Other tailnet peers (`timeoutMs`: `10_000`). `host` is first MagicDNS label, `HostName` (spaces possible), or `""`; `dns` drops trailing dot. |
+| `tailscaleStatus` | Runs `tailscale status --json` with `args`; reports missing, logged-out or stopped Tailscale in `error`. Without `<PROGRAM>_TAILSCALE`, tries `fallbacks` until one starts. |
+| `tailscaleFallbacks` | Installer paths: Homebrew and Mac app on macOS, `<ProgramFiles>\Tailscale\tailscale.exe` on Windows, `[]` on Linux. |
+| `fleetSuggestions` | SSH-valid (`named`) and tag-reachable (`taggable`) peers; both empty on error. |
