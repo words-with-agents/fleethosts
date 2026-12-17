@@ -18,7 +18,7 @@ const places = standardPlaces("mytool");
 console.log(JSON.stringify(places, null, 2));
 ```
 
-```json
+```json [Output]
 {
   "program": "mytool",
   "state": "/home/me/.local/state/mytool",

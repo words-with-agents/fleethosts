@@ -35,7 +35,7 @@ Resolve entries to targets; see [Targets](/concepts/targets).
 | --- | --- | --- |
 | `targets` | `FleetTarget[]` | Machines to run on |
 | `warnings` | `string[]` | Unmatched tags or peers without usable addresses |
-| `enrollment` | `Map<string, FleetTarget[] \| null>` | Targets per entry; `null` if skipped; omitted for unmatched or failed tags |
+| `enrollment` | `Map<string, FleetTarget[] \| null>` | Targets per entry; `null` if a tag skipped a peer; omitted for unmatched or failed tags |
 | `self` | `Tailnet["self"]` | Present when Tailscale answered |
 
 ### `ResolveOptions`
@@ -43,7 +43,7 @@ Resolve entries to targets; see [Targets](/concepts/targets).
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `remoteCommand` | `string` | required | Exact command for `ssh -G` |
-| `cached` | `Readonly<Record<string, CachedPeer>>` | `{}` | Prior peers by stable `cacheKey` (`destinations` checked for named hosts) |
+| `cached` | `Readonly<Record<string, CachedPeer>>` | `{}` | Prior peers by stable `cacheKey` with `endpoint` (`destinations` checked for named hosts) |
 | `addresses` | `(name: string) => Promise<string[]>` | OS resolver | Custom DNS lookup |
 | `timeoutMs` | `number` | `30_000` | Caps route-check budget |
 | `retryRoutes` | `boolean` | `false` | Adds `initRetryRoute` to peer targets |
@@ -95,7 +95,7 @@ function notInFleet(
 ): Promise<string[]>
 ```
 
-Returns deduplicated `wanted` entries not covered by `entries` (`timeoutMs`: `30_000`). Hosts match by name, `ssh -G` endpoint (`min(750, timeoutMs)` ms), or tag (bare hosts); tags ignore case.
+Returns deduplicated `wanted` entries uncovered by `entries`, in `wanted` order (`timeoutMs`: `30_000`). Hosts match by name, `ssh -G` endpoint (`min(750, timeoutMs)` ms) for case or trailing-dot variants (same user and port), or tag (bare hosts); tags ignore case.
 
 ## `runOnHosts`
 
@@ -166,7 +166,7 @@ function sshRoute(places: Places, host: string, remoteCommand: string, timeoutMs
 
 | Function | Description |
 | --- | --- |
-| `sshRun` | Batch mode, open stdin, 64 MiB caps, 64 KiB `stderrHead`; `{ error }` on bad `host` or missing `ssh`. With `once`: sends `input` then closes stdin, fresh connection, known host keys, no terminal or forwarding, `connectTimeoutMs` for `ConnectTimeout`. |
+| `sshRun` | Batch mode, writes `"fleet\n"`, holds stdin open, 64 MiB caps, 64 KiB `stderrHead`; [`ExecResult`](/reference/exec#execresult) or `{ error }` on bad `host` or missing `ssh`. With `once`: sends `input` then closes stdin, fresh connection, known host keys, no terminal or forwarding, `connectTimeoutMs` for `ConnectTimeout`. |
 | `shCommand` | Wraps `script` in base64 for `sh -c`. |
 | `sshRoute` | Queries `ssh -G` within `budget` ms for `endpoint` (host, user, port) and `route` (endpoint and address family); `{}` on timeout, error, bad hostname or proxy. |
 
@@ -184,6 +184,6 @@ function fleetSuggestions(places: Places): Promise<{ named: TailscalePeer[]; tag
 | Function | Description |
 | --- | --- |
 | `tailnet` | Other tailnet peers (`timeoutMs`: `10_000`). `host` is first MagicDNS label, `HostName` (spaces possible), or `""`; `dns` drops trailing dot. |
-| `tailscaleStatus` | Runs `tailscale status --json` with `args`; reports missing, logged-out or stopped Tailscale in `error`. Without `<PROGRAM>_TAILSCALE`, tries `fallbacks` until one starts. |
-| `tailscaleFallbacks` | Installer paths: Homebrew and Mac app on macOS, `<ProgramFiles>\Tailscale\tailscale.exe` on Windows, `[]` on Linux. |
+| `tailscaleStatus` | Runs `tailscale status --json` with `args`; reports missing, logged-out or stopped Tailscale in `error`. Without `<PROGRAM>_TAILSCALE`, tries `fallbacks` (default `tailscaleFallbacks()`) until one starts. |
+| `tailscaleFallbacks` | Installer paths: `/opt/homebrew/bin/tailscale`, `/usr/local/bin/tailscale`, `/Applications/Tailscale.app/Contents/MacOS/Tailscale` on macOS, `<ProgramFiles>\Tailscale\tailscale.exe` on Windows, `[]` on Linux. |
 | `fleetSuggestions` | SSH-valid (`named`) and tag-reachable (`taggable`) peers; both empty on error. |

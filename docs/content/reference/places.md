@@ -30,7 +30,7 @@ Returns frozen `Places`. Empty or relative `XDG_*` values are ignored.
 | Folder | Order |
 | --- | --- |
 | `config` | `$XDG_CONFIG_HOME/<program>`, `%APPDATA%\<program>` (Windows), `~/.config/<program>` |
-| `state` | `$XDG_STATE_HOME/<program>`, `%LOCALAPPDATA%\<program>` (Windows; if `installedState` differs, wins only with `state.json`, fixed per process), `installedState` as given (no `<program>` added), `~/.local/state/<program>` |
+| `state` | `$XDG_STATE_HOME/<program>`, `%LOCALAPPDATA%\<program>` (Windows; if `installedState` differs, `%LOCALAPPDATA%\<program>` wins only when it has `state.json`, fixed per process), `installedState` as given (no `<program>` added), `~/.local/state/<program>` |
 
 ## `installedStateDir`
 
@@ -47,6 +47,8 @@ function envName(places: Places, name: string): string
 ```
 
 Uppercases `places.program` (non-`A-Z0-9` -> `_`) and appends `name` verbatim (`envName(places, "ssh")` -> `MYTOOL_ssh`).
+
+## Environment variables
 
 | Variable | Reader | Purpose |
 | --- | --- | --- |

@@ -27,7 +27,7 @@ Never throws on non-zero exit or spawn failure. Rejects with `signal.reason` whe
 | `shell` | `boolean` | `false` | Runs through the shell |
 | `signal` | `AbortSignal` | none | Aborts and kills the tree |
 | `keepTerminal` | `boolean` | `false` | Keeps caller's group to prompt |
-| `maxOutput` | `number` | `1048576` | UTF-8 chars kept per stream (tail) |
+| `maxOutput` | `number` | `1048576` | Characters kept per stream (tail) |
 | `stderrHead` | `number` | `0` | Head chars kept on stderr before `[...]` |
 
 ### `ExecResult`
@@ -75,13 +75,13 @@ function git(args: readonly string[], options?: {
 function gitOut(args: readonly string[], cwd?: string): Promise<string>
 ```
 
-`git` inherits `process.env` (no `env` option) with prompts disabled and uncapped output. `gitOut` returns trimmed stdout and always throws `GitError`.
+`git` inherits `process.env` (no `env` option) with prompts disabled and uncapped output. `gitOut` returns trimmed stdout and throws `GitError` on failure; it has no `allowFail`.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `cwd` | `string` | current dir | Working folder |
 | `timeoutMs` | `number` | `120_000` | Timeout in ms |
-| `allowFail` | `boolean` | `false` | Return non-zero instead of throwing (still throws on own `signal` abort) |
+| `allowFail` | `boolean` | `false` | No `GitError` on non-zero exit, timeout or missing `git` (still rejects on `signal` or job abort) |
 | `input` | `string` | `""` | Stdin text |
 | `indexFile` | `string` | none | Sets `GIT_INDEX_FILE` |
 | `noFetch` | `boolean` | `false` | Blocks remote and lazy fetches |

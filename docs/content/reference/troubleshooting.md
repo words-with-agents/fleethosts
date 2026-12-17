@@ -45,4 +45,4 @@ Pass the same `state` and `config` paths in both programs.
 
 The target reached this machine while `here` was not `false`, or a tag skipped a peer with no usable address.
 
-Pass `{ here: false }` to run over `ssh` here, and check `resolveHosts().warnings`.
+Pass `{ here: false }` to run over `ssh` here, and check the `warnings` that `resolveHosts` returns.

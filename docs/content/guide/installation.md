@@ -16,7 +16,7 @@ Set up fleethosts to run a command across our machines using https://fleethosts.
 ## Before you start
 
 - Node 22.20 or later (`>=22.20.0`), ES modules only (no CommonJS build).
-- `ssh` on `PATH` with a key loaded into an agent. fleethosts runs `ssh` with `BatchMode=yes`, so a host that prompts comes back unreachable, and `~/.ssh/config` applies as in a shell.
+- `ssh` on `PATH` with a key it can use without a prompt. fleethosts runs `ssh` with `BatchMode=yes`, so a host that prompts comes back unreachable, and `~/.ssh/config` applies as in a shell.
 - `sh` and `base64` on each remote host.
 - The Tailscale CLI, only when your entries include a `tag:`.
 
@@ -29,7 +29,7 @@ pnpm add fleethosts
 
 ### Write `fleet.mjs`
 
-Replace `build-box` with a host your `ssh` reaches.
+Replace `build-box` with a host your `ssh` reaches. `standardPlaces("mytool")` returns a [`Places`](/guide/places) with your program's name, `state` and `config` folders.
 
 ```js [fleet.mjs]
 import { resolveHosts, runOnHosts, standardPlaces } from "fleethosts";

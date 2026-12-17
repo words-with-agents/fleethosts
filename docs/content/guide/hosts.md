@@ -9,7 +9,7 @@ Validate fleet entries, run one command across every target at once, and save th
 
 ## Before you start
 
-Complete the [Quick start](/guide/installation) so you have a `Places` and working `ssh` access.
+Complete the [Quick start](/guide/installation) so you have a [`Places`](/guide/places) and working `ssh` access.
 
 ## Fleet entries
 
@@ -36,7 +36,7 @@ Use `hostProblem` or `tagProblem` to check one kind, and `isTag` to tell them ap
 
 ## Run a command
 
-Pass a resolver function to `runOnHosts` so it builds the remote command and passes it to `resolveHosts`. Every target runs in parallel and returns one `RunResult` in target order. Each argument in `argv` is single-quoted over `ssh` and sent to `sh -c` as base64, so `fish` and `tcsh` login shells run it unchanged. On this machine the command runs directly from your home folder with an empty stdin (and `/dev/null` over `ssh`).
+`runOnHosts` takes targets, or a function that returns them. It builds the remote command and calls your function with it, because `resolveHosts` needs that exact command. Targets run in parallel, returning a `RunResult` each in order. With `here: true`, this machine comes first and a target reaching it gives no result. Each argument in `argv` is single-quoted over `ssh` and sent to `sh -c` as base64, so `fish` and `tcsh` login shells run it unchanged. Stdin is empty. On this machine it runs directly from your home folder.
 
 ```ts [run.ts]
 import { resolveHosts, runOnHosts, standardPlaces } from "fleethosts";
@@ -53,7 +53,7 @@ const runs = await runOnHosts(
 console.log(JSON.stringify(runs, null, 2));
 ```
 
-```json
+```json [Output]
 [
   {
     "host": "build-box",

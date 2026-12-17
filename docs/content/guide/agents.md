@@ -47,7 +47,7 @@ const runs = await runOnHosts(places, [{ host: "build-box" }], ["echo", "hi"], 5
 console.log(JSON.stringify(runs, null, 2));
 ```
 
-```json
+```json [Output]
 [
   {
     "host": "build-box",

@@ -5,7 +5,7 @@ navigation.order: 1
 icon: i-lucide-network
 ---
 
-A target is one SSH destination for `runOnHosts`. `resolveHosts` ensures each machine runs once without silent redirects.
+A target is one SSH destination for `runOnHosts`. `resolveHosts` turns entries into targets: named hosts as written, and each tag as its machines with verified routes.
 
 ```mermaid
 flowchart LR
@@ -20,13 +20,13 @@ flowchart LR
 
 ## Named hosts and tags
 
-Named hosts stay as written. A `tag:` expands to every other tailnet machine with that tag, skipping `Self` and peers sharing its key. Tags ignore case.
+Named hosts stay as written. A `tag:` expands to every tailnet machine with that tag, leaving out this machine. Tags ignore case.
 
-Online peers use MagicDNS if on and route-verified, else a verified Tailscale IP. Offline peers get `offline: true` without route checks. When Tailscale fails, each tag becomes one target with `host` and `via` set to the tag and Tailscale's error.
+An online peer gets its MagicDNS name when MagicDNS is on and its route passes, or a verified Tailscale IP. Offline peers get `offline: true` without route checks. When Tailscale fails, each tag becomes one target with `host` and `via` set to the tag, and `error` to Tailscale's message.
 
 ## Which entry wins
 
-Duplicate names get one target. Spellings `ssh -G` sends to the same machine, user and port share the first. A named host beats a tag when `ssh -G` and DNS confirm it reaches that peer alone. Between tags, the first wins. Distinct users or ports stay separate.
+Duplicate names get one target. Case or trailing-dot variants (same written user and port) share a target when `ssh -G` gives one endpoint. Aliases of one machine merge only when a tag matches a peer or `cached` lists both. A named host beats a tag when `ssh -G` and DNS confirm it reaches that peer alone. Between tags, the first wins. Distinct users or ports stay separate.
 
 ## The route check
 
@@ -36,10 +36,10 @@ Routes pass only when every resolved IP belongs to that peer. `ProxyCommand`, `P
 
 ## This machine and limits
 
-Unless `here` is `false`, `runOnHosts` creates `<tmpdir>/<program>-run-XXXXXX` for the run. Each host checks `[ -O <folder> ]` and `uname -n` against `hostname()`; matches are left out.
+Unless `here` is `false`, `runOnHosts` creates `<tmpdir>/<program>-run-XXXXXX` for the run and removes it after. Each host checks `[ -O <folder> ]` and `uname -n` against `hostname()`; matches are left out.
 
-- **Tailscale:** once, capped at 10 s for tags or `min(1500, timeoutMs)` ms for `cached` hosts.
-- **Route check:** `min(1500, timeoutMs)` ms total; `ssh -G` gets half, DNS gets the rest (at least half).
+- **Tailscale:** asked once: up to 10 s for tags, or `min(1500, timeoutMs)` ms when only `cached` hosts need it.
+- **Route check:** `min(1500, timeoutMs)` ms budget; each `ssh -G` gets up to half, and DNS gets the remainder (at least half).
 
 ## Related
 

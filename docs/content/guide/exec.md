@@ -18,7 +18,7 @@ const run = await exec("node", ["-v"]);
 console.log(JSON.stringify(run, null, 2));
 ```
 
-```json
+```json [Output]
 {
   "code": 0,
   "stdout": "v24.21.0\n",
@@ -39,7 +39,7 @@ const run = await exec("sleep", ["30"], { timeoutMs: 500 });
 console.log(JSON.stringify(run, null, 2));
 ```
 
-```json
+```json [Output]
 {
   "code": null,
   "stdout": "",
@@ -66,7 +66,7 @@ await exec("sh", ["-c", "make all"], { signal: controller.signal }).catch((error
 
 ## Share one signal across a job
 
-`withExecSignal(signal, work)` applies `signal` to every `exec` inside `work`. A call with its own `signal` stops when either aborts. Await `settled()` before removing files unawaited commands use. Call `execSignal()` to read the job signal.
+`withExecSignal(signal, work)` applies `signal` to every `exec` inside `work`. A call with its own `signal` stops when either aborts. Await `settled()` before removing files that unawaited commands use. Call `execSignal()` to read the job signal.
 
 ```ts [job.ts]
 import { exec, withExecSignal } from "fleethosts/exec";
@@ -80,7 +80,7 @@ await withExecSignal(controller.signal, async (settled) => {
 
 ## Run git without prompts
 
-`git(args, options)` sets `GIT_TERMINAL_PROMPT=0`, empties `GIT_ASKPASS` and `SSH_ASKPASS`, sets `LC_ALL=C` and removes `GIT_CONFIG`. Transfers under 1 KB/s for 60 s stop. Output is uncapped and the timeout defaults to 120 s. Non-zero exits throw `GitError` unless `allowFail: true`; `gitOut` returns trimmed stdout and always throws.
+`git(args, options)` sets `GIT_TERMINAL_PROMPT=0`, empties `GIT_ASKPASS` and `SSH_ASKPASS`, sets `LC_ALL=C` and removes `GIT_CONFIG`. HTTP(S) transfers under 1 KB/s for 60 s stop; other transports end at the timeout. Output is uncapped; timeout defaults to 120 s. Failures (non-zero exit, timeout or missing `git`) throw `GitError` unless `allowFail: true`.
 
 ```ts [git.ts]
 import { git, gitOut } from "fleethosts/exec";

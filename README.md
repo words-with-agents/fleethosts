@@ -13,7 +13,7 @@
 
 Reach machines over ssh and Tailscale: turn host names and Tailscale tags into targets, run a command on each, and record the fleet a program last saw. No runtime dependencies; it runs `ssh` and `tailscale` from the machine.
 
-[Docs](https://fleethosts.wordswithagents.com) · [Installation](https://fleethosts.wordswithagents.com/guide/installation) · [Hosts](https://fleethosts.wordswithagents.com/guide/hosts) · [Exec](https://fleethosts.wordswithagents.com/guide/exec) · [Places](https://fleethosts.wordswithagents.com/guide/places) · [API](https://fleethosts.wordswithagents.com/reference/api) · [For agents](https://fleethosts.wordswithagents.com/guide/agents)
+[Docs](https://fleethosts.wordswithagents.com) · [Quick start](https://fleethosts.wordswithagents.com/guide/installation) · [Hosts](https://fleethosts.wordswithagents.com/guide/hosts) · [Exec](https://fleethosts.wordswithagents.com/guide/exec) · [Places](https://fleethosts.wordswithagents.com/guide/places) · [API](https://fleethosts.wordswithagents.com/reference/api) · [Agents](https://fleethosts.wordswithagents.com/guide/agents)
 
 ## Install
 
