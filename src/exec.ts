@@ -82,6 +82,10 @@ class Tail {
       chunk = chunk.slice(taken.length);
       if (!chunk) return;
     }
+    if (this.max === 0) {
+      this.truncated = true;
+      return;
+    }
     this.chunks.push(chunk);
     this.size += chunk.length;
     if (this.size > this.max * 2) this.trim();
