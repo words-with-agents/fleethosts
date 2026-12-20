@@ -91,10 +91,9 @@ class Tail {
     if (this.size > this.max * 2) this.trim();
   }
   private trim() {
-    const text = this.chunks.join("");
-    if (text.length > this.max) {
+    if (this.size > this.max) {
       this.truncated = true;
-      this.chunks = [text.slice(-this.max)];
+      this.chunks = [this.chunks.join("").slice(-this.max)];
       this.size = this.max;
     }
   }
