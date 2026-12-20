@@ -212,17 +212,27 @@ function startResolution(
   };
 }
 
-/** Whether ssh's destination resolves only to addresses of the peer. */
-function reachesPeer(
+function destinationKeys(
   { name, family }: EffectiveDestination,
-  { ips }: PeerCandidate,
   found: ReadonlyMap<string, string[]>,
 ) {
-  const resolved = (isIP(name) ? [name] : (found.get(name) ?? [])).filter(
-    (ip) => !family || isIP(ip) === (family === "inet" ? 4 : 6),
-  );
-  const keys = ips.map(hostKey);
-  return resolved.length > 0 && resolved.every((ip) => keys.includes(hostKey(ip)));
+  return (isIP(name) ? [name] : (found.get(name) ?? []))
+    .filter((ip) => !family || isIP(ip) === (family === "inet" ? 4 : 6))
+    .map(hostKey);
+}
+
+/** An address can occur on several peers, or twice on one peer in different IPv6 spellings. */
+function peersByAddress(peers: PeerCandidate[]) {
+  const index = new Map<string, Set<PeerCandidate>>();
+  for (const candidate of peers) {
+    for (const ip of candidate.ips) {
+      const key = hostKey(ip);
+      const owners = index.get(key) ?? new Set<PeerCandidate>();
+      owners.add(candidate);
+      index.set(key, owners);
+    }
+  }
+  return index;
 }
 
 /**
@@ -267,12 +277,18 @@ async function matchPeers(
     Math.max(probeTimeout, deadline - performance.now()),
     run.addresses,
   );
+  let byAddress: ReturnType<typeof peersByAddress> | undefined;
   for (const entry of explicit) {
     const target = effective.get(entry);
     if (!target) continue;
     const endpoint = endpointKey(target);
     if (endpoint) aliases.set(entry, endpoint);
-    const candidates = peers.filter((candidate) => reachesPeer(target, candidate, found));
+    const [first, ...rest] = destinationKeys(target, found);
+    if (!first) continue;
+    const index = (byAddress ??= peersByAddress(peers));
+    const candidates = [...(index.get(first) ?? [])].filter((peer) =>
+      rest.every((key) => index.get(key)?.has(peer)),
+    );
     const candidate = candidates.length === 1 ? candidates[0] : undefined;
     if (!candidate) continue;
     if (tagged.length) peerOf.set(entry, { ...candidate, target });
@@ -281,7 +297,11 @@ async function matchPeers(
       refresh.set(entry, { key, endpoint });
   }
   for (const candidate of tagged) {
-    const reaches = (target: EffectiveDestination) => reachesPeer(target, candidate, found);
+    const reaches = (target: EffectiveDestination) => {
+      const resolved = destinationKeys(target, found);
+      const keys = candidate.ips.map(hostKey);
+      return resolved.length > 0 && resolved.every((key) => keys.includes(key));
+    };
     const selected = tagDestination(candidate, effective, reaches, run.retryRoutes);
     if (selected) state.destination.set(candidate.peer, selected);
   }
