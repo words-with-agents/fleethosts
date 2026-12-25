@@ -7,6 +7,9 @@ import { hostProblem, sshHostKey, sshTarget, tailnetHost } from "./names.ts";
 export const quote = (script: string) => `'${script.replace(/'/g, `'\\''`)}'`;
 
 const sshOptions = (timeoutMs: number) => [
+  // What a host prints is read whole, and it is mostly text, which a slow link carries faster compressed.
+  "-o",
+  "Compression=yes",
   "-o",
   "BatchMode=yes",
   "-o",
