@@ -56,7 +56,7 @@ function fakeSsh(m: Machine): NodeJS.ProcessEnv {
   writeFileSync(
     script,
     `import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeSync } from "node:fs";
 const args = process.argv.slice(2);
 const limit = Number(args.find((arg) => arg.startsWith("ConnectTimeout="))?.slice(15));
 while (args[0] === "-o") args.splice(0, 2);
@@ -66,7 +66,7 @@ const connects = { asleep: Infinity, off: Infinity, far: 5 }[host];
 if (connects !== undefined) {
   appendFileSync(${JSON.stringify(join(m.root, "waited"))}, \`\${host} \${Math.min(connects, limit)}\\n\`);
   if (connects > limit) {
-    console.error(\`ssh: connect to host \${host} port 22: Connection timed out\`);
+    writeSync(2, \`ssh: connect to host \${host} port 22: Connection timed out\\n\`);
     process.exit(255);
   }
 }
