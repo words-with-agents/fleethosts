@@ -59,7 +59,7 @@ describe.skipIf(isWindows)("sshRun", () => {
       "-o",
       "BatchMode=yes",
       "-o",
-      "ConnectTimeout=30",
+      "ConnectTimeout=10",
       "--",
       "box",
       "true",

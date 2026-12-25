@@ -37,8 +37,10 @@ function machine(): Machine {
  * `me` is this machine reached over ssh, and gets the command as it is; so does `twin`, a machine
  * of another name that shares this one's temp folder. `mac` is a `box` without `setsid`: its PATH
  * holds a shell, `sleep`, `touch`, `perl` and `base64` only. For `drops` the connection
- * drops a second in: the remote command and what it started are killed, and ssh exits 255. Any
- * other host never answers, like a machine that dropped off the network.
+ * drops a second in: the remote command and what it started are killed, and ssh exits 255.
+ * `asleep` and `off` never connect and `far` is a `box` that takes five seconds to: each writes the
+ * seconds ssh would spend connecting, under its ConnectTimeout, to the file `waited`, and waits
+ * none of them. Any other host never answers, like a machine that dropped off the network.
  */
 function fakeSsh(m: Machine): NodeJS.ProcessEnv {
   const script = join(m.root, "ssh.mjs");
@@ -54,10 +56,20 @@ function fakeSsh(m: Machine): NodeJS.ProcessEnv {
   writeFileSync(
     script,
     `import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
+const limit = Number(args.find((arg) => arg.startsWith("ConnectTimeout="))?.slice(15));
 while (args[0] === "-o") args.splice(0, 2);
 if (args[0] === "--") args.shift();
 const [host, asked] = args;
+const connects = { asleep: Infinity, off: Infinity, far: 5 }[host];
+if (connects !== undefined) {
+  appendFileSync(${JSON.stringify(join(m.root, "waited"))}, \`\${host} \${Math.min(connects, limit)}\\n\`);
+  if (connects > limit) {
+    console.error(\`ssh: connect to host \${host} port 22: Connection timed out\`);
+    process.exit(255);
+  }
+}
 const twin = host === "twin";
 // The remote script goes as base64 (shCommand), so the folder is renamed inside it.
 const elsewhere = (script) => script.replaceAll(/fleettest-run-\\w+/g, "fleettest-run-elsewhere");
@@ -73,7 +85,7 @@ if (host === "drops") {
     process.kill(-run.pid, "SIGKILL");
     process.exit(255);
   }, 1000);
-} else if (!["box", "mac", "me", "twin"].includes(host)) setTimeout(() => {}, 1e9);
+} else if (!["box", "mac", "me", "twin", "far"].includes(host)) setTimeout(() => {}, 1e9);
 else {
   // sshd runs the command with the user's login shell.
   const run = spawnSync(process.env.FAKE_LOGIN_SHELL || "sh", ["-c", command], {
@@ -187,6 +199,38 @@ describe.skipIf(isWindows)("running a command on hosts", () => {
           error: "the connection dropped before the command finished",
         },
       ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("gives connecting ten seconds of a long deadline, and a host that connects the rest", async () => {
+    const m = machine();
+    vi.stubEnv("FLEETTEST_SSH", fakeSsh(m).FLEETTEST_SSH);
+    const waited = () => readFileSync(join(m.root, "waited"), "utf8").trim().split("\n").sort();
+    const unreachable = (host: string) => ({
+      host,
+      reachable: false,
+      stdout: "",
+      stderr: "",
+      error: `ssh: connect to host ${host} port 22: Connection timed out`,
+    });
+    try {
+      const hosts = [{ host: "asleep" }, { host: "off" }, { host: "far" }];
+      expect(
+        await runOnHosts(places(), hosts, ["printf", "hello"], 300_000, { here: false }),
+      ).toEqual([
+        unreachable("asleep"),
+        unreachable("off"),
+        { host: "far", reachable: true, exitCode: 0, stdout: "hello", stderr: "" },
+      ]);
+      expect(waited()).toEqual(["asleep 10", "far 5", "off 10"]);
+
+      // A deadline under ten seconds is all the time connecting gets.
+      expect(
+        await runOnHosts(places(), [{ host: "far" }], ["printf", "hello"], 3_000, { here: false }),
+      ).toEqual([unreachable("far")]);
+      expect(waited()).toContain("far 3");
     } finally {
       vi.unstubAllEnvs();
     }

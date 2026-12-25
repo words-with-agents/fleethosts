@@ -13,7 +13,8 @@ const sshOptions = (timeoutMs: number) => [
   "-o",
   "BatchMode=yes",
   "-o",
-  `ConnectTimeout=${Math.ceil(timeoutMs / 1000)}`,
+  // A host that is off would otherwise hold a long command budget before it reads as unreachable.
+  `ConnectTimeout=${Math.ceil(Math.min(timeoutMs, 10_000) / 1000)}`,
 ];
 
 function sshDestination(entry: string): string[] {
