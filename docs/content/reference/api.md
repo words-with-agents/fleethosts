@@ -109,7 +109,7 @@ function runOnHosts(
 ): Promise<RunResult[]>
 ```
 
-Runs `argv` in parallel (`timeoutMs`: `30_000`, bounding connect and run; throwing resolver rejects). See [Run a command](/guide/hosts#run-a-command) and [Timeouts and cancels](/concepts/stopping).
+Runs `argv` in parallel (`timeoutMs`: `30_000`, bounding connect and run, with connecting given `min(10_000, timeoutMs)` ms of it; throwing resolver rejects). See [Run a command](/guide/hosts#run-a-command) and [Timeouts and cancels](/concepts/stopping).
 
 | `here` | Runs here | Targets matching this machine |
 | --- | --- | --- |
