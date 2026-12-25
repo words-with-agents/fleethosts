@@ -53,7 +53,17 @@ describe.skipIf(isWindows)("sshRun", () => {
     const result = await sshRun(places(), "box", "true", 30_000);
     expect(result).toHaveProperty("run.timedOut", false);
     const { argv, stdin, eof } = read();
-    expect(argv).toEqual(["-o", "BatchMode=yes", "-o", "ConnectTimeout=30", "--", "box", "true"]);
+    expect(argv).toEqual([
+      "-o",
+      "Compression=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=30",
+      "--",
+      "box",
+      "true",
+    ]);
     expect(stdin).toBe("fleet\n");
     expect(eof).toBe(false);
   });

@@ -166,7 +166,7 @@ function sshRoute(places: Places, host: string, remoteCommand: string, timeoutMs
 
 | Function | Description |
 | --- | --- |
-| `sshRun` | Batch mode, writes `"fleet\n"`, holds stdin open, 64 MiB caps, 64 KiB `stderrHead`; `{ run }` ([`ExecResult`](/reference/exec#execresult)) or `{ error }` on bad `host` or missing `ssh`. With `once`: sends `input`, closes stdin, fresh connection, known host keys, no terminal or forwarding, `connectTimeoutMs` for `ConnectTimeout`. |
+| `sshRun` | Batch mode, compression, writes `"fleet\n"`, holds stdin open, 64 MiB caps, 64 KiB `stderrHead`; `{ run }` ([`ExecResult`](/reference/exec#execresult)) or `{ error }` on bad `host` or missing `ssh`. With `once`: sends `input`, closes stdin, fresh connection, known host keys, no terminal or forwarding, `connectTimeoutMs` for `ConnectTimeout`. |
 | `shCommand` | Wraps `script` in base64 for `sh -c`. |
 | `sshRoute` | Queries `ssh -G` within `budget` ms for `endpoint` (host, user, port) and `route` (endpoint and address family); `{}` on timeout, error, bad hostname or proxy. |
 
