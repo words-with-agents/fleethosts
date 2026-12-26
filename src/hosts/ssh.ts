@@ -104,7 +104,7 @@ export async function sshRun(
  * Where `ssh -G` says `entry` goes once ssh's config is applied, or undefined when it goes through
  * a proxy, names no tailnet host, or ssh does not say within `budget`.
  */
-export async function effectiveDestination(
+async function effectiveDestination(
   places: Places,
   entry: string,
   remoteCommand: string,
@@ -141,6 +141,7 @@ export async function effectiveDestinations(
   remoteCommand: string,
   timeoutMs: number,
   budget: number,
+  scope: "shared" | "per-probe" = "shared",
 ) {
   const deadline = performance.now() + budget;
   const pending = entries.values();
@@ -148,7 +149,7 @@ export async function effectiveDestinations(
   await Promise.all(
     Array.from({ length: Math.min(12, entries.size) }, async () => {
       for (const entry of pending) {
-        const remaining = deadline - performance.now();
+        const remaining = scope === "per-probe" ? budget : deadline - performance.now();
         if (remaining <= 0) break;
         const target = await effectiveDestination(
           places,

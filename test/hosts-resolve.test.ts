@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import * as execModule from "../src/exec.ts";
 import * as ssh from "../src/hosts/ssh.ts";
 import * as tailscale from "../src/hosts/tailscale.ts";
-import { resolveHosts } from "../src/index.ts";
+import { notInFleet, resolveHosts } from "../src/index.ts";
 import { places } from "./places.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -340,6 +341,402 @@ it("shares the route deadline across stalled MagicDNS, fallback ssh and rewritte
     expect(probes).toHaveBeenCalledTimes(2);
     expect(addresses).toHaveBeenCalledTimes(2);
     expect(performance.now() - start).toBe(1500);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function withPlatform<T>(platform: NodeJS.Platform, work: () => Promise<T>): Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: platform, configurable: true });
+  return work().finally(() => {
+    if (original) Object.defineProperty(process, "platform", original);
+  });
+}
+
+it("resolves IPv4 and IPv6 addresses via getent ahosts on Linux and deduplicates socktype rows", async () => {
+  await withPlatform("linux", async () => {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+      magicDNS: true,
+      peers: [
+        {
+          id: "p1",
+          host: "one",
+          dns: "one.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.1", "fd7a::1"],
+        },
+        {
+          id: "p2",
+          host: "two",
+          dns: "two.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.2", "fd7a::2"],
+        },
+      ],
+    });
+    vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+      async (_, entries) =>
+        new Map(
+          [...entries].map((name) => [
+            name,
+            {
+              name,
+              user: "worker",
+              port: "22",
+              family: name === "two.tailnet.ts.net" ? "inet6" : undefined,
+            },
+          ]),
+        ),
+    );
+    const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command, args) => {
+      expect(command).toBe("getent");
+      const host = args.at(-1);
+      if (host === "one.tailnet.ts.net") {
+        return {
+          code: 0,
+          stdout: [
+            "100.64.0.1      STREAM one.tailnet.ts.net",
+            "100.64.0.1      DGRAM  ",
+            "100.64.0.1      RAW    ",
+            "fd7a::1         STREAM ",
+            "fd7a::1         DGRAM  ",
+            "fd7a::1         RAW    ",
+            "",
+          ].join("\n"),
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+        };
+      }
+      if (host === "two.tailnet.ts.net") {
+        return {
+          code: 0,
+          stdout: [
+            "fd7a::2         STREAM two.tailnet.ts.net\r",
+            "fd7a::2         DGRAM  \r",
+            "100.64.0.2      STREAM \r",
+            "100.64.0.2      RAW    \r",
+          ].join("\n"),
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+        };
+      }
+      return { code: 2, stdout: "", stderr: "", timedOut: false, truncated: false };
+    });
+
+    const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+
+    expect(targets.map(({ host }) => host)).toEqual(["one.tailnet.ts.net", "two.tailnet.ts.net"]);
+    expect(execSpy).toHaveBeenCalledWith(
+      "getent",
+      ["--no-addrconfig", "ahosts", "--", "one.tailnet.ts.net"],
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
+    expect(execSpy).toHaveBeenCalledWith(
+      "getent",
+      ["--no-addrconfig", "ahosts", "--", "two.tailnet.ts.net"],
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
+    expect(execSpy.mock.calls.every(([cmd]) => cmd === "getent")).toBe(true);
+  });
+});
+
+it("treats getent exit code 2 as unresolved without falling back to Node", async () => {
+  await withPlatform("linux", async () => {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+      magicDNS: true,
+      peers: [
+        {
+          id: "p1",
+          host: "one",
+          dns: "one.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.1"],
+        },
+        {
+          id: "p2",
+          host: "two",
+          dns: "missing.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.2"],
+        },
+      ],
+    });
+    vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+      async (_, entries) =>
+        new Map(
+          [...entries].map((name) => [
+            name,
+            { name, user: "worker", port: "22", family: undefined },
+          ]),
+        ),
+    );
+    const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command, args) => {
+      if (command === "getent" && args.at(-1) === "one.tailnet.ts.net") {
+        return {
+          code: 0,
+          stdout: "100.64.0.1      STREAM one.tailnet.ts.net\n",
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+        };
+      }
+      return { code: 2, stdout: "", stderr: "", timedOut: false, truncated: false };
+    });
+
+    const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+
+    expect(targets.map(({ host }) => host)).toEqual(["one.tailnet.ts.net", "100.64.0.2"]);
+    expect(execSpy.mock.calls.some(([cmd]) => cmd === process.execPath)).toBe(false);
+  });
+});
+
+it.each([null, 1, 64])(
+  "falls back to Node on getent spawn or option failure (code %s)",
+  async (code) => {
+    await withPlatform("linux", async () => {
+      vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+        magicDNS: true,
+        peers: [
+          {
+            id: "p1",
+            host: "one",
+            dns: "one.tailnet.ts.net",
+            online: true,
+            tags: ["tag:build"],
+            ips: ["100.64.0.1", "fd7a::1"],
+          },
+        ],
+      });
+      vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+        async (_, entries) =>
+          new Map(
+            [...entries].map((name) => [
+              name,
+              { name, user: "worker", port: "22", family: undefined },
+            ]),
+          ),
+      );
+      const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command) => {
+        if (command === "getent") {
+          return {
+            code,
+            stdout: "",
+            stderr: code === null ? "spawn getent ENOENT" : "unrecognized option",
+            timedOut: false,
+            truncated: false,
+            ...(code === null ? { spawnError: "ENOENT" } : {}),
+          };
+        }
+        return {
+          code: 0,
+          stdout: `${JSON.stringify(["one.tailnet.ts.net", ["100.64.0.1", "fd7a::1"]])}\n`,
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+        };
+      });
+
+      const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+
+      expect(targets.map(({ host }) => host)).toEqual(["one.tailnet.ts.net"]);
+      expect(execSpy.mock.calls.map(([cmd]) => cmd)).toEqual(["getent", process.execPath]);
+    });
+  },
+);
+
+it("separates hostnames from getent options with -- so leading dashes are never flags", async () => {
+  await withPlatform("linux", async () => {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+      magicDNS: true,
+      peers: [
+        {
+          id: "p1",
+          host: "one",
+          dns: "one.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.1"],
+        },
+      ],
+    });
+    vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+      async (_, entries) =>
+        new Map(
+          [...entries].map((entry) => [
+            entry,
+            {
+              name: entry === "one.tailnet.ts.net" ? "--help" : entry,
+              user: "worker",
+              port: "22",
+              family: undefined,
+            },
+          ]),
+        ),
+    );
+    const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async () => ({
+      code: 2,
+      stdout: "",
+      stderr: "",
+      timedOut: false,
+      truncated: false,
+    }));
+
+    const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+
+    expect(targets.map(({ host }) => host)).toEqual(["100.64.0.1"]);
+    expect(execSpy).toHaveBeenCalledWith(
+      "getent",
+      ["--no-addrconfig", "ahosts", "--", "--help"],
+      expect.objectContaining({ timeoutMs: expect.any(Number) }),
+    );
+  });
+});
+
+it("uses the Node lookup helper directly on non-Linux platforms", async () => {
+  await withPlatform("darwin", async () => {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+      magicDNS: true,
+      peers: [
+        {
+          id: "p1",
+          host: "one",
+          dns: "one.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.1"],
+        },
+      ],
+    });
+    vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+      async (_, entries) =>
+        new Map(
+          [...entries].map((name) => [
+            name,
+            { name, user: "worker", port: "22", family: undefined },
+          ]),
+        ),
+    );
+    const execSpy = vi.spyOn(execModule, "exec").mockResolvedValue({
+      code: 0,
+      stdout: `${JSON.stringify(["one.tailnet.ts.net", ["100.64.0.1"]])}\n`,
+      stderr: "",
+      timedOut: false,
+      truncated: false,
+    });
+
+    const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+
+    expect(targets.map(({ host }) => host)).toEqual(["one.tailnet.ts.net"]);
+    expect(execSpy.mock.calls.map(([cmd]) => cmd)).toEqual([process.execPath]);
+  });
+});
+
+it("batches variant ssh -G probes in notInFleet while preserving order and semantics", async () => {
+  const entries = Array.from({ length: 10 }, (_, i) => `host-${i}`);
+  const wanted = [
+    ...Array.from({ length: 10 }, (_, i) => `HOST-${i}`),
+    "host-0",
+    "solo",
+    "solo",
+    "NewBox",
+    "newbox",
+    "tag:ops",
+    "tag:OPS",
+  ];
+  const probeCalls: string[][] = [];
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(async (_, toProbe) => {
+    probeCalls.push([...toProbe]);
+    const out = new Map<string, ssh.EffectiveDestination>();
+    for (const entry of toProbe) {
+      // Even host-i variants resolve to the same endpoint; odd host-i variants differ; host-9 fails ssh -G.
+      if (entry === "HOST-9") continue;
+      const match = /^host-(\d+)$/i.exec(entry);
+      if (match) {
+        const index = Number(match[1]);
+        const same = index % 2 === 0;
+        out.set(entry, {
+          name: same ? `canonical-${index}.ts.net` : `${entry}.ts.net`,
+          user: "worker",
+          port: "22",
+          family: undefined,
+        });
+        continue;
+      }
+      if (/^newbox$/i.test(entry)) {
+        out.set(entry, { name: "newbox.ts.net", user: "worker", port: "22", family: undefined });
+      }
+    }
+    return out;
+  });
+
+  const missing = await notInFleet(places(), entries, wanted, { remoteCommand: "true" });
+
+  expect(probeCalls).toHaveLength(1);
+  expect(new Set(probeCalls[0])).toEqual(
+    new Set([...entries, ...Array.from({ length: 10 }, (_, i) => `HOST-${i}`), "NewBox", "newbox"]),
+  );
+  expect(missing).toEqual([
+    "HOST-1",
+    "HOST-3",
+    "HOST-5",
+    "HOST-7",
+    "HOST-9",
+    "solo",
+    "NewBox",
+    "tag:ops",
+  ]);
+});
+
+it("deduplicates later wanted variants against newly added missing entries in notInFleet", async () => {
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(async (_, toProbe) => {
+    const out = new Map<string, ssh.EffectiveDestination>();
+    for (const entry of toProbe) {
+      out.set(entry, {
+        name: entry === "Box" ? "a.ts.net" : "b.ts.net",
+        user: "worker",
+        port: "22",
+        family: undefined,
+      });
+    }
+    return out;
+  });
+
+  const missing = await notInFleet(places(), ["Box"], ["box", "BOX"], { remoteCommand: "true" });
+
+  expect(missing).toEqual(["box"]);
+});
+
+it("gives queued variant probes their own timeout", async () => {
+  const entries = Array.from({ length: 7 }, (_, i) => `host-${i}`);
+  vi.useFakeTimers();
+  try {
+    const probes = vi.spyOn(execModule, "exec").mockImplementation(async (_, __, options) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return {
+        code: 0,
+        stdout: "hostname one.ts.net\nuser worker\nport 22\n",
+        stderr: "",
+        timedOut: (options?.timeoutMs ?? 0) < 500,
+        truncated: false,
+      };
+    });
+    const missing = notInFleet(
+      places(),
+      entries,
+      entries.map((entry) => entry.toUpperCase()),
+      { remoteCommand: "true" },
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(probes).toHaveBeenCalledTimes(14);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await missing).toEqual([]);
   } finally {
     vi.useRealTimers();
   }
