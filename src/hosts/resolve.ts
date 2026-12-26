@@ -6,7 +6,6 @@ import type { Places } from "../places.ts";
 import { hostKey, isTag, sshHostKey, sshTarget } from "./names.ts";
 import {
   type EffectiveDestination,
-  effectiveDestination,
   effectiveDestinations,
   endpointKey,
   retryRouteKey,
@@ -37,6 +36,79 @@ const LOOKUP_ADDRESSES = `
   });
 `;
 
+const LOOKUP_CONCURRENCY = 12;
+
+function parseGetentAhosts(stdout: string): string[] {
+  const ips: string[] = [];
+  const seen = new Set<string>();
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const end = trimmed.search(/\s/);
+    const ip = end === -1 ? trimmed : trimmed.slice(0, end);
+    if (!seen.has(ip)) {
+      seen.add(ip);
+      ips.push(ip);
+    }
+  }
+  return ips;
+}
+
+async function verifyAddressesWithNode(
+  names: string[],
+  budget: number,
+  found: Map<string, string[]>,
+) {
+  if (budget <= 0 || !names.length) return;
+  const run = await exec(process.execPath, ["-e", LOOKUP_ADDRESSES], {
+    input: JSON.stringify(names),
+    timeoutMs: budget,
+  });
+  for (const line of run.stdout.split("\n")) {
+    if (!line) continue;
+    try {
+      // doctor-disable-next-line typescript/boundaries/no-unvalidated-deserialization -- the line is the helper's own output, and a bad one is dropped by the catch below
+      // SAFETY: the helper prints one [name, ips] pair per line.
+      const [name, ips] = JSON.parse(line) as [string, string[]];
+      found.set(name, ips);
+    } catch {
+      // A line the lookup script did not print whole: that name stays unresolved.
+    }
+  }
+}
+
+async function verifyAddressesWithGetent(
+  names: string[],
+  budget: number,
+  found: Map<string, string[]>,
+) {
+  const deadline = performance.now() + budget;
+  const pending = names.values();
+  let spawnFailed = false;
+  const results = await Promise.all(
+    Array.from({ length: Math.min(LOOKUP_CONCURRENCY, names.length) }, async () => {
+      for (const name of pending) {
+        if (spawnFailed) return true;
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) return false;
+        const run = await exec("getent", ["ahosts", "--", name], { timeoutMs: remaining });
+        if (run.spawnError) {
+          spawnFailed = true;
+          return true;
+        }
+        if (run.code !== 0 || run.timedOut || run.truncated) continue;
+        const ips = parseGetentAhosts(run.stdout);
+        if (ips.length) found.set(name, ips);
+      }
+      return false;
+    }),
+  );
+  if (results.some(Boolean)) {
+    const unresolved = names.filter((name) => !found.has(name));
+    await verifyAddressesWithNode(unresolved, deadline - performance.now(), found);
+  }
+}
+
 /**
  * The addresses each name resolves to within `budget`, through `addresses` or the OS resolver
  * (including split DNS), run in a process we can stop on timeout. A name that fails is left out.
@@ -49,21 +121,9 @@ async function verifyAddresses(
   const found = new Map<string, string[]>();
   if (budget <= 0 || !names.length) return found;
   if (!addresses) {
-    const run = await exec(process.execPath, ["-e", LOOKUP_ADDRESSES], {
-      input: JSON.stringify(names),
-      timeoutMs: budget,
-    });
-    for (const line of run.stdout.split("\n")) {
-      if (!line) continue;
-      try {
-        // doctor-disable-next-line typescript/boundaries/no-unvalidated-deserialization -- the line is the helper's own output, and a bad one is dropped by the catch below
-        // SAFETY: the helper prints one [name, ips] pair per line.
-        const [name, ips] = JSON.parse(line) as [string, string[]];
-        found.set(name, ips);
-      } catch {
-        // A line the lookup script did not print whole: that name stays unresolved.
-      }
-    }
+    const unique = [...new Set(names)];
+    if (process.platform === "linux") await verifyAddressesWithGetent(unique, budget, found);
+    else await verifyAddressesWithNode(unique, budget, found);
     return found;
   }
   let active = true;
@@ -570,25 +630,37 @@ export async function notInFleet(
       dryRun: true,
       coveredByTags: tagged,
     });
-  const endpoints = new Map<string, Promise<string | undefined>>();
-  const endpoint = (entry: string) => {
-    let pending = endpoints.get(entry);
-    if (!pending) {
-      pending = effectiveDestination(
+  const wantedByVariant = new Map<string, { exact: Set<string>; entries: string[] }>();
+  for (const entry of candidates) {
+    if (tagged.has(entry)) continue;
+    const { exact, variant } = target(entry);
+    const group = wantedByVariant.get(variant);
+    if (group) {
+      group.exact.add(exact);
+      group.entries.push(entry);
+    } else {
+      wantedByVariant.set(variant, { exact: new Set([exact]), entries: [entry] });
+    }
+  }
+  const toProbe = new Set<string>();
+  for (const [variant, group] of wantedByVariant) {
+    const existing = variants.get(variant) ?? [];
+    if (!existing.length && group.exact.size <= 1) continue;
+    for (const entry of existing) toProbe.add(entry);
+    for (const entry of group.entries) toProbe.add(entry);
+  }
+  const effective = toProbe.size
+    ? await effectiveDestinations(
         places,
-        entry,
+        toProbe,
         remoteCommand,
         timeoutMs,
         Math.min(750, timeoutMs),
-      ).then((target) => (target ? endpointKey(target) : undefined));
-      endpoints.set(entry, pending);
-    }
-    return pending;
-  };
-  const compare = async (entry: string, others: string[]) => {
-    if (!others.length) return false;
-    const actual = await endpoint(entry);
-    return actual !== undefined && (await Promise.all(others.map(endpoint))).includes(actual);
+      )
+    : new Map<string, EffectiveDestination>();
+  const endpoint = (entry: string) => {
+    const resolved = effective.get(entry);
+    return resolved ? endpointKey(resolved) : undefined;
   };
   const missing: string[] = [];
   for (const entry of wanted) {
@@ -600,7 +672,9 @@ export async function notInFleet(
     }
     const { exact, variant } = target(entry);
     if (named.has(exact) || tagged.has(entry)) continue;
-    if (await compare(entry, variants.get(variant) ?? [])) continue;
+    const others = variants.get(variant) ?? [];
+    const actual = others.length ? endpoint(entry) : undefined;
+    if (actual !== undefined && others.some((other) => endpoint(other) === actual)) continue;
     missing.push(entry);
     name(entry);
   }

@@ -104,7 +104,7 @@ export async function sshRun(
  * Where `ssh -G` says `entry` goes once ssh's config is applied, or undefined when it goes through
  * a proxy, names no tailnet host, or ssh does not say within `budget`.
  */
-export async function effectiveDestination(
+async function effectiveDestination(
   places: Places,
   entry: string,
   remoteCommand: string,
