@@ -141,6 +141,7 @@ export async function effectiveDestinations(
   remoteCommand: string,
   timeoutMs: number,
   budget: number,
+  scope: "shared" | "per-probe" = "shared",
 ) {
   const deadline = performance.now() + budget;
   const pending = entries.values();
@@ -148,7 +149,7 @@ export async function effectiveDestinations(
   await Promise.all(
     Array.from({ length: Math.min(12, entries.size) }, async () => {
       for (const entry of pending) {
-        const remaining = deadline - performance.now();
+        const remaining = scope === "per-probe" ? budget : deadline - performance.now();
         if (remaining <= 0) break;
         const target = await effectiveDestination(
           places,

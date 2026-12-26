@@ -84,16 +84,20 @@ async function verifyAddressesWithGetent(
 ) {
   const deadline = performance.now() + budget;
   const pending = names.values();
-  let spawnFailed = false;
+  let unavailable = false;
   const results = await Promise.all(
     Array.from({ length: Math.min(LOOKUP_CONCURRENCY, names.length) }, async () => {
       for (const name of pending) {
-        if (spawnFailed) return true;
+        if (unavailable) return true;
         const remaining = deadline - performance.now();
         if (remaining <= 0) return false;
-        const run = await exec("getent", ["ahosts", "--", name], { timeoutMs: remaining });
-        if (run.spawnError) {
-          spawnFailed = true;
+        // Match dns.lookup even when the machine lacks an interface for one family.
+        const run = await exec("getent", ["--no-addrconfig", "ahosts", "--", name], {
+          timeoutMs: remaining,
+        });
+        // Older glibc rejects --no-addrconfig with EX_USAGE.
+        if (run.spawnError || run.code === 64 || run.code === 1) {
+          unavailable = true;
           return true;
         }
         if (run.code !== 0 || run.timedOut || run.truncated) continue;
@@ -656,6 +660,7 @@ export async function notInFleet(
         remoteCommand,
         timeoutMs,
         Math.min(750, timeoutMs),
+        "per-probe",
       )
     : new Map<string, EffectiveDestination>();
   const endpoint = (entry: string) => {

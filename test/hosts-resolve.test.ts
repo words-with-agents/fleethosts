@@ -393,7 +393,7 @@ it("resolves IPv4 and IPv6 addresses via getent ahosts on Linux and deduplicates
     );
     const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command, args) => {
       expect(command).toBe("getent");
-      const host = args[2];
+      const host = args.at(-1);
       if (host === "one.tailnet.ts.net") {
         return {
           code: 0,
@@ -433,12 +433,12 @@ it("resolves IPv4 and IPv6 addresses via getent ahosts on Linux and deduplicates
     expect(targets.map(({ host }) => host)).toEqual(["one.tailnet.ts.net", "two.tailnet.ts.net"]);
     expect(execSpy).toHaveBeenCalledWith(
       "getent",
-      ["ahosts", "--", "one.tailnet.ts.net"],
+      ["--no-addrconfig", "ahosts", "--", "one.tailnet.ts.net"],
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
     );
     expect(execSpy).toHaveBeenCalledWith(
       "getent",
-      ["ahosts", "--", "two.tailnet.ts.net"],
+      ["--no-addrconfig", "ahosts", "--", "two.tailnet.ts.net"],
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
     );
     expect(execSpy.mock.calls.every(([cmd]) => cmd === "getent")).toBe(true);
@@ -478,7 +478,7 @@ it("treats getent exit code 2 as unresolved without falling back to Node", async
         ),
     );
     const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command, args) => {
-      if (command === "getent" && args[2] === "one.tailnet.ts.net") {
+      if (command === "getent" && args.at(-1) === "one.tailnet.ts.net") {
         return {
           code: 0,
           stdout: "100.64.0.1      STREAM one.tailnet.ts.net\n",
@@ -497,56 +497,59 @@ it("treats getent exit code 2 as unresolved without falling back to Node", async
   });
 });
 
-it("falls back to the Node lookup helper when getent cannot be spawned (ENOENT)", async () => {
-  await withPlatform("linux", async () => {
-    vi.spyOn(tailscale, "tailnet").mockResolvedValue({
-      magicDNS: true,
-      peers: [
-        {
-          id: "p1",
-          host: "one",
-          dns: "one.tailnet.ts.net",
-          online: true,
-          tags: ["tag:build"],
-          ips: ["100.64.0.1", "fd7a::1"],
-        },
-      ],
-    });
-    vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
-      async (_, entries) =>
-        new Map(
-          [...entries].map((name) => [
-            name,
-            { name, user: "worker", port: "22", family: undefined },
-          ]),
-        ),
-    );
-    const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command) => {
-      if (command === "getent") {
+it.each([null, 1, 64])(
+  "falls back to Node on getent spawn or option failure (code %s)",
+  async (code) => {
+    await withPlatform("linux", async () => {
+      vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+        magicDNS: true,
+        peers: [
+          {
+            id: "p1",
+            host: "one",
+            dns: "one.tailnet.ts.net",
+            online: true,
+            tags: ["tag:build"],
+            ips: ["100.64.0.1", "fd7a::1"],
+          },
+        ],
+      });
+      vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+        async (_, entries) =>
+          new Map(
+            [...entries].map((name) => [
+              name,
+              { name, user: "worker", port: "22", family: undefined },
+            ]),
+          ),
+      );
+      const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command) => {
+        if (command === "getent") {
+          return {
+            code,
+            stdout: "",
+            stderr: code === null ? "spawn getent ENOENT" : "unrecognized option",
+            timedOut: false,
+            truncated: false,
+            ...(code === null ? { spawnError: "ENOENT" } : {}),
+          };
+        }
         return {
-          code: null,
-          stdout: "",
-          stderr: "spawn getent ENOENT",
+          code: 0,
+          stdout: `${JSON.stringify(["one.tailnet.ts.net", ["100.64.0.1", "fd7a::1"]])}\n`,
+          stderr: "",
           timedOut: false,
           truncated: false,
-          spawnError: "ENOENT",
         };
-      }
-      return {
-        code: 0,
-        stdout: `${JSON.stringify(["one.tailnet.ts.net", ["100.64.0.1", "fd7a::1"]])}\n`,
-        stderr: "",
-        timedOut: false,
-        truncated: false,
-      };
+      });
+
+      const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+
+      expect(targets.map(({ host }) => host)).toEqual(["one.tailnet.ts.net"]);
+      expect(execSpy.mock.calls.map(([cmd]) => cmd)).toEqual(["getent", process.execPath]);
     });
-
-    const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
-
-    expect(targets.map(({ host }) => host)).toEqual(["one.tailnet.ts.net"]);
-    expect(execSpy.mock.calls.map(([cmd]) => cmd)).toEqual(["getent", process.execPath]);
-  });
-});
+  },
+);
 
 it("separates hostnames from getent options with -- so leading dashes are never flags", async () => {
   await withPlatform("linux", async () => {
@@ -590,7 +593,7 @@ it("separates hostnames from getent options with -- so leading dashes are never 
     expect(targets.map(({ host }) => host)).toEqual(["100.64.0.1"]);
     expect(execSpy).toHaveBeenCalledWith(
       "getent",
-      ["ahosts", "--", "--help"],
+      ["--no-addrconfig", "ahosts", "--", "--help"],
       expect.objectContaining({ timeoutMs: expect.any(Number) }),
     );
   });
@@ -708,4 +711,33 @@ it("deduplicates later wanted variants against newly added missing entries in no
   const missing = await notInFleet(places(), ["Box"], ["box", "BOX"], { remoteCommand: "true" });
 
   expect(missing).toEqual(["box"]);
+});
+
+it("gives queued variant probes their own timeout", async () => {
+  const entries = Array.from({ length: 7 }, (_, i) => `host-${i}`);
+  vi.useFakeTimers();
+  try {
+    const probes = vi.spyOn(execModule, "exec").mockImplementation(async (_, __, options) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return {
+        code: 0,
+        stdout: "hostname one.ts.net\nuser worker\nport 22\n",
+        stderr: "",
+        timedOut: (options?.timeoutMs ?? 0) < 500,
+        truncated: false,
+      };
+    });
+    const missing = notInFleet(
+      places(),
+      entries,
+      entries.map((entry) => entry.toUpperCase()),
+      { remoteCommand: "true" },
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(probes).toHaveBeenCalledTimes(14);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await missing).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
