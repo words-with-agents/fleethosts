@@ -67,6 +67,7 @@ const DEFAULT_MAX_OUTPUT = 1024 * 1024;
 class Tail {
   private head = "";
   private chunks: string[] = [];
+  private start = 0;
   private size = 0;
   truncated = false;
   private readonly max: number;
@@ -76,6 +77,7 @@ class Tail {
     this.headMax = headMax;
   }
   push(chunk: string) {
+    if (!chunk) return;
     if (this.head.length < this.headMax) {
       const taken = chunk.slice(0, this.headMax - this.head.length);
       this.head += taken;
@@ -91,17 +93,32 @@ class Tail {
     if (this.size > this.max * 2) this.trim();
   }
   private trim() {
-    if (this.size > this.max) {
-      this.truncated = true;
-      this.chunks = [this.chunks.join("").slice(-this.max)];
-      this.size = this.max;
+    let excess = this.size - this.max;
+    if (excess <= 0) return;
+    this.truncated = true;
+    while (this.start < this.chunks.length) {
+      const first = this.chunks[this.start];
+      if (first === undefined || first.length > excess) break;
+      excess -= first.length;
+      this.chunks[this.start] = "";
+      this.start++;
+    }
+    if (excess > 0) {
+      const first = this.chunks[this.start];
+      if (first !== undefined) this.chunks[this.start] = first.slice(excess);
+    }
+    this.size = this.max;
+    if (this.start > 0 && this.start * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.start);
+      this.start = 0;
     }
   }
   toString() {
     this.trim();
     // A line of its own where the middle went, so the two halves do not read as one line.
     const cut = this.head && this.truncated ? "\n[...]\n" : "";
-    return this.head + cut + this.chunks.join("");
+    const tail = this.start === 0 ? this.chunks.join("") : this.chunks.slice(this.start).join("");
+    return this.head + cut + tail;
   }
 }
 

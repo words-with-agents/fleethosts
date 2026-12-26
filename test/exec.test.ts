@@ -1,7 +1,8 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
-import { expect, it, vi } from "vite-plus/test";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { exec } from "../src/exec.ts";
 
 vi.mock("node:child_process", { spy: true });
@@ -147,4 +148,118 @@ it("resolves with the spawn error when Node gives the child no streams (EMFILE)"
   const result = exec("ssh", []);
   child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" }));
   expect((await result).spawnError).toBe("EMFILE");
+});
+
+describe("output tail truncation", () => {
+  async function feed(
+    chunks: readonly (string | Buffer)[],
+    options: { maxOutput?: number; stderrHead?: number; stream?: "stdout" | "stderr" } = {},
+  ) {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      pid: undefined,
+      exitCode: null,
+      kill: () => true,
+    });
+    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+    const pending = exec("fake", [], {
+      maxOutput: options.maxOutput,
+      stderrHead: options.stderrHead,
+    });
+    const target = options.stream === "stderr" ? stderr : stdout;
+    for (const chunk of chunks) target.write(chunk);
+    stdout.end();
+    stderr.end();
+    child.emit("close", 0);
+    return pending;
+  }
+
+  it("keeps the exact tail across many small chunks and multiple trim cycles", async () => {
+    const chunks = Array.from({ length: 250 }, (_, i) => `${String(i).padStart(3, "0")}-abcdefg\n`);
+    const all = chunks.join("");
+    const result = await feed(chunks, { maxOutput: 100 });
+    expect(result.truncated).toBe(true);
+    expect(result.stdout).toBe(all.slice(-100));
+  });
+
+  it("truncates multi-MB single chunks and mixed chunk sizes identically", async () => {
+    const mib = 1024 * 1024;
+    const huge = `START${"x".repeat(3 * mib - 10)}END12`;
+    const result = await feed([huge], { maxOutput: mib });
+    expect(result.truncated).toBe(true);
+    expect(result.stdout.length).toBe(mib);
+    expect(result.stdout).toBe(huge.slice(-mib));
+
+    const mixed = ["a".repeat(600_000), "b".repeat(2 * mib), "c".repeat(1234)];
+    const expected = mixed.join("").slice(-mib);
+    const mixedResult = await feed(mixed, { maxOutput: mib });
+    expect(mixedResult.truncated).toBe(true);
+    expect(mixedResult.stdout).toBe(expected);
+  });
+
+  it.each([
+    { total: 9, truncated: false },
+    { total: 10, truncated: false },
+    { total: 11, truncated: true },
+    { total: 20, truncated: true },
+    { total: 21, truncated: true },
+  ])("handles exact boundary length $total for maxOutput=10", async ({ total, truncated }) => {
+    const text = Array.from({ length: total }, (_, i) => String(i % 10)).join("");
+    // Feed in uneven chunks so boundaries land mid-chunk and between chunks.
+    const chunks: string[] = [];
+    for (let i = 0; i < text.length; i += 3) chunks.push(text.slice(i, i + 3));
+    const result = await feed(chunks, { maxOutput: 10 });
+    expect(result.truncated).toBe(truncated);
+    expect(result.stdout).toBe(text.slice(-10));
+  });
+
+  it("handles maxOutput=0 and stderrHead combinations", async () => {
+    const empty = await feed([], { maxOutput: 0 });
+    expect(empty.truncated).toBe(false);
+    expect(empty.stdout).toBe("");
+
+    const dropped = await feed(["abc", "def"], { maxOutput: 0 });
+    expect(dropped.truncated).toBe(true);
+    expect(dropped.stdout).toBe("");
+
+    const headOnlyFits = await feed(["ab", "cde"], {
+      maxOutput: 0,
+      stderrHead: 5,
+      stream: "stderr",
+    });
+    expect(headOnlyFits.truncated).toBe(false);
+    expect(headOnlyFits.stderr).toBe("abcde");
+
+    const headOnlyTrunc = await feed(["ab", "cdef"], {
+      maxOutput: 0,
+      stderrHead: 5,
+      stream: "stderr",
+    });
+    expect(headOnlyTrunc.truncated).toBe(true);
+    expect(headOnlyTrunc.stderr).toBe("abcde\n[...]\n");
+
+    const headAndTail = await feed(["HEAD:", "01234", "56789", "TAIL!"], {
+      maxOutput: 6,
+      stderrHead: 5,
+      stream: "stderr",
+    });
+    expect(headAndTail.truncated).toBe(true);
+    expect(headAndTail.stderr).toBe("HEAD:\n[...]\n9TAIL!");
+  });
+
+  it("preserves exact UTF-16 tail for multi-byte UTF-8 split across chunk boundaries", async () => {
+    const text = "café-日本語-🚀🎉-".repeat(20);
+    const bytes = Buffer.from(text, "utf8");
+    // Split every 5 bytes so multi-byte UTF-8 sequences cross chunk boundaries.
+    const chunks: Buffer[] = [];
+    for (let i = 0; i < bytes.length; i += 5) chunks.push(bytes.subarray(i, i + 5));
+    const result = await feed(chunks, { maxOutput: 40 });
+    expect(result.truncated).toBe(true);
+    expect(result.stdout).toBe(text.slice(-40));
+  });
 });
