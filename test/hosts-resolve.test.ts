@@ -308,3 +308,39 @@ it("probes only the first IP when MagicDNS is off, and falls back to the second 
   expect(probedWaves).toEqual([["100.64.0.1", "100.64.0.2"], ["fd7a::2"]]);
   expect(targets.map(({ host }) => host)).toEqual(["100.64.0.1", "fd7a::2"]);
 });
+
+it("shares the route deadline across stalled MagicDNS, fallback ssh and rewritten DNS", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+      magicDNS: true,
+      peers: [
+        {
+          host: "one",
+          dns: "one.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.1"],
+        },
+      ],
+    });
+    const probes = vi.spyOn(ssh, "effectiveDestinations").mockImplementation(async (_, entries) => {
+      const fallback = entries.has("100.64.0.1");
+      if (fallback) await new Promise((resolve) => setTimeout(resolve, 400));
+      const name = fallback ? "other.tailnet.ts.net" : "one.tailnet.ts.net";
+      return new Map([
+        [fallback ? "100.64.0.1" : name, { name, user: "worker", port: "22", family: undefined }],
+      ]);
+    });
+    const addresses = vi.fn(async () => new Promise<string[]>(() => {}));
+    const start = performance.now();
+    const result = resolveHosts(places(), ["tag:build"], { remoteCommand: "true", addresses });
+    await vi.runAllTimersAsync();
+    await result;
+    expect(probes).toHaveBeenCalledTimes(2);
+    expect(addresses).toHaveBeenCalledTimes(2);
+    expect(performance.now() - start).toBe(1500);
+  } finally {
+    vi.useRealTimers();
+  }
+});

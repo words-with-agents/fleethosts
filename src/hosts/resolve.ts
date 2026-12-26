@@ -1,7 +1,6 @@
 // Which hosts a fleet's entries stand for: named hosts as they are, `tag:` entries as Tailscale's
 // machines with the tag, each machine once.
 import { isIP } from "node:net";
-import { setTimeout as delay } from "node:timers/promises";
 import { exec } from "../exec.ts";
 import type { Places } from "../places.ts";
 import { hostKey, isTag, sshHostKey, sshTarget } from "./names.ts";
@@ -67,15 +66,18 @@ async function verifyAddresses(
     }
     return found;
   }
-  const timer = new AbortController();
+  let active = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      delay(budget, undefined, { signal: timer.signal }),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, budget);
+      }),
       Promise.all(
         names.map(async (name) => {
           try {
             const ips = await addresses(name);
-            if (!timer.signal.aborted) found.set(name, ips);
+            if (active) found.set(name, ips);
           } catch {
             // The caller's lookup failed for this name: it stays unresolved, as the doc says.
           }
@@ -83,7 +85,8 @@ async function verifyAddresses(
       ),
     ]);
   } finally {
-    timer.abort();
+    active = false;
+    clearTimeout(timer);
   }
   return found;
 }
@@ -271,11 +274,18 @@ async function matchPeers(
     if (primary) primaryEntries.add(primary);
     if (dns && !isIP(dns)) queriedNames.add(dns);
   }
+  const remaining = () => deadline - performance.now();
+  const canFallback = tagged.some(
+    ({ peer, dns, ips }) => peer.online && ips.length > (dns ? 0 : 1),
+  );
   const [effective, found] = await Promise.all([
     effectiveDestinations(places, primaryEntries, run.remoteCommand, run.timeoutMs, probeTimeout),
-    verifyAddresses([...queriedNames], budget, run.addresses),
+    verifyAddresses([...queriedNames], Math.min(probeTimeout, remaining()), run.addresses),
   ]);
-  const resolveUnqueried = async (targets: Iterable<EffectiveDestination>) => {
+  const resolveUnqueried = async (
+    targets: Iterable<EffectiveDestination>,
+    lookupBudget: number,
+  ) => {
     const missing: string[] = [];
     for (const { name } of targets) {
       if (!isIP(name) && !queriedNames.has(name)) {
@@ -284,14 +294,11 @@ async function matchPeers(
       }
     }
     if (!missing.length) return;
-    const more = await verifyAddresses(
-      missing,
-      Math.max(probeTimeout, deadline - performance.now()),
-      run.addresses,
-    );
+    const more = await verifyAddresses(missing, lookupBudget, run.addresses);
     for (const [name, ips] of more) found.set(name, ips);
   };
-  await resolveUnqueried(effective.values());
+  // Leave time for IP probes even when an ssh rewrite points at a stalled resolver.
+  await resolveUnqueried(effective.values(), remaining() / (canFallback ? 2 : 1));
   const taggedPeers = tagged.map((candidate) => {
     const keys = new Set(candidate.ips.map(hostKey));
     return {
@@ -311,16 +318,16 @@ async function matchPeers(
     if (target && reaches(target)) continue;
     for (const host of rest) if (!primaryEntries.has(host)) fallbackEntries.add(host);
   }
-  if (fallbackEntries.size) {
+  if (fallbackEntries.size && remaining() > 0) {
     const more = await effectiveDestinations(
       places,
       fallbackEntries,
       run.remoteCommand,
       run.timeoutMs,
-      probeTimeout,
+      Math.min(probeTimeout, remaining()),
     );
     for (const [entry, target] of more) effective.set(entry, target);
-    await resolveUnqueried(more.values());
+    await resolveUnqueried(more.values(), remaining());
   }
   let byAddress: ReturnType<typeof peersByAddress> | undefined;
   for (const entry of explicit) {

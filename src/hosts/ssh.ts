@@ -142,12 +142,21 @@ export async function effectiveDestinations(
   timeoutMs: number,
   budget: number,
 ) {
+  const deadline = performance.now() + budget;
   const pending = entries.values();
   const found = new Map<string, EffectiveDestination>();
   await Promise.all(
     Array.from({ length: Math.min(12, entries.size) }, async () => {
       for (const entry of pending) {
-        const target = await effectiveDestination(places, entry, remoteCommand, timeoutMs, budget);
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        const target = await effectiveDestination(
+          places,
+          entry,
+          remoteCommand,
+          timeoutMs,
+          remaining,
+        );
         if (target) found.set(entry, target);
       }
     }),
