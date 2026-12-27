@@ -844,3 +844,265 @@ it("indexes multiple variant spellings per host in notInFleet while preserving m
 
   expect(missing).toEqual(["bOx", "boX", "solo", "Solo"]);
 });
+
+it("uses getent for up to 8 unique Linux hostnames and switches to batched Node lookup above 8", async () => {
+  await withPlatform("linux", async () => {
+    const makePeers = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `p${i + 1}`,
+        host: `box-${i + 1}`,
+        dns: `box-${i + 1}.tailnet.ts.net`,
+        online: true,
+        tags: ["tag:build"],
+        ips: [`100.64.0.${i + 1}`],
+      }));
+
+    vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+      async (_, entries) =>
+        new Map(
+          [...entries].map((name) => [
+            name,
+            { name, user: "worker", port: "22", family: undefined },
+          ]),
+        ),
+    );
+
+    // Exactly 8 unique hostnames on Linux still uses getent.
+    vi.spyOn(tailscale, "tailnet").mockResolvedValueOnce({
+      magicDNS: true,
+      peers: makePeers(8),
+    });
+    const execSpy = vi.spyOn(execModule, "exec").mockImplementation(async (command, args) => {
+      if (command === "getent") {
+        const host = args.at(-1) ?? "";
+        const num = Number(/^box-(\d+)\./.exec(host)?.[1] ?? 0);
+        return {
+          code: 0,
+          stdout: `100.64.0.${num}      STREAM ${host}\n`,
+          stderr: "",
+          timedOut: false,
+          truncated: false,
+        };
+      }
+      return { code: 1, stdout: "", stderr: "", timedOut: false, truncated: false };
+    });
+
+    const eight = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+    expect(eight.targets.map(({ host }) => host)).toEqual(
+      Array.from({ length: 8 }, (_, i) => `box-${i + 1}.tailnet.ts.net`),
+    );
+    expect(execSpy).toHaveBeenCalledTimes(8);
+    expect(execSpy.mock.calls.every(([cmd]) => cmd === "getent")).toBe(true);
+
+    // 9 unique hostnames switches to a single Node lookup helper with UV_THREADPOOL_SIZE=9.
+    execSpy.mockReset();
+    vi.spyOn(tailscale, "tailnet").mockResolvedValueOnce({
+      magicDNS: true,
+      peers: makePeers(9),
+    });
+    execSpy.mockImplementation(async (command, _args, options) => {
+      expect(command).toBe(process.execPath);
+      const requested = JSON.parse(options?.input ?? "[]") as string[];
+      const lines = requested.map((name) => {
+        const num = Number(/^box-(\d+)\./.exec(name)?.[1] ?? 0);
+        return JSON.stringify([name, [`100.64.0.${num}`]]);
+      });
+      return {
+        code: 0,
+        stdout: `${lines.join("\n")}\n`,
+        stderr: "",
+        timedOut: false,
+        truncated: false,
+      };
+    });
+
+    const nine = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+    expect(nine.targets.map(({ host }) => host)).toEqual(
+      Array.from({ length: 9 }, (_, i) => `box-${i + 1}.tailnet.ts.net`),
+    );
+    expect(execSpy).toHaveBeenCalledTimes(1);
+    expect(execSpy.mock.calls[0]?.[2]?.env?.UV_THREADPOOL_SIZE).toBe("9");
+
+    // 20 unique hostnames caps UV_THREADPOOL_SIZE at 16.
+    execSpy.mockClear();
+    vi.spyOn(tailscale, "tailnet").mockResolvedValueOnce({
+      magicDNS: true,
+      peers: makePeers(20),
+    });
+    const twenty = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+    expect(twenty.targets).toHaveLength(20);
+    expect(execSpy).toHaveBeenCalledTimes(1);
+    expect(execSpy.mock.calls[0]?.[2]?.env?.UV_THREADPOOL_SIZE).toBe("16");
+  });
+
+  // Fewer than 4 hostnames on non-Linux floors UV_THREADPOOL_SIZE at 4.
+  await withPlatform("darwin", async () => {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValueOnce({
+      magicDNS: true,
+      peers: [
+        {
+          id: "p1",
+          host: "one",
+          dns: "one.tailnet.ts.net",
+          online: true,
+          tags: ["tag:build"],
+          ips: ["100.64.0.1"],
+        },
+      ],
+    });
+    vi.spyOn(ssh, "effectiveDestinations").mockResolvedValueOnce(
+      new Map([
+        [
+          "one.tailnet.ts.net",
+          { name: "one.tailnet.ts.net", user: "worker", port: "22", family: undefined },
+        ],
+      ]),
+    );
+    const execSpy = vi
+      .spyOn(execModule, "exec")
+      .mockClear()
+      .mockResolvedValueOnce({
+        code: 0,
+        stdout: `${JSON.stringify(["one.tailnet.ts.net", ["100.64.0.1"]])}\n`,
+        stderr: "",
+        timedOut: false,
+        truncated: false,
+      });
+
+    await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+    expect(execSpy).toHaveBeenCalledTimes(1);
+    expect(execSpy.mock.calls[0]?.[2]?.env?.UV_THREADPOOL_SIZE).toBe("4");
+  });
+});
+
+it("computes peerDestinations lazily for tag-only fleets without touching untagged peers", async () => {
+  const untagged = Array.from({ length: 50 }, (_, i) => ({
+    id: `u${i}`,
+    host: `untagged-${i}`,
+    dns: `untagged-${i}.tailnet.ts.net`,
+    online: true,
+    tags: ["tag:other"],
+    ips: [`100.64.1.${i + 1}`, `fd7a::1:${i + 1}`],
+  }));
+  const tagged = [
+    {
+      id: "t1",
+      host: "web-1",
+      dns: "web-1.tailnet.ts.net",
+      online: true,
+      tags: ["tag:web"],
+      ips: ["100.64.0.10"],
+    },
+    {
+      id: "t2",
+      host: "web-2",
+      dns: "web-2.tailnet.ts.net",
+      online: false,
+      tags: ["tag:web"],
+      ips: ["100.64.0.11"],
+    },
+  ];
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+    magicDNS: true,
+    peers: [...untagged, ...tagged],
+  });
+  const destSpy = vi.spyOn(tailscale, "peerDestinations");
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+    async (_, entries) =>
+      new Map(
+        [...entries].map((name) => [name, { name, user: "worker", port: "22", family: undefined }]),
+      ),
+  );
+
+  const { targets } = await resolveHosts(places(), ["tag:web"], {
+    remoteCommand: "true",
+    addresses: async (name) => (name === "web-1.tailnet.ts.net" ? ["100.64.0.10"] : []),
+  });
+
+  expect(destSpy).toHaveBeenCalledTimes(2);
+  expect(targets.map(({ host, offline }) => ({ host, offline }))).toEqual([
+    { host: "web-1.tailnet.ts.net", offline: undefined },
+    { host: "web-2.tailnet.ts.net", offline: true },
+  ]);
+});
+
+it("handles unique, duplicate-IP Set upgrade, and ambiguous multi-peer matches in mixed fleets", async () => {
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+    magicDNS: false,
+    peers: [
+      {
+        id: "p1",
+        host: "one",
+        dns: "",
+        online: true,
+        tags: ["tag:build"],
+        ips: ["100.64.0.1", "100.64.0.99", "fd7a::1", "fd7a:0::1"],
+      },
+      {
+        id: "p2",
+        host: "two",
+        dns: "",
+        online: true,
+        tags: ["tag:build"],
+        ips: ["100.64.0.2", "100.64.0.99", "100.64.0.100"],
+      },
+      {
+        id: "p3",
+        host: "three",
+        dns: "",
+        online: true,
+        tags: [],
+        ips: ["100.64.0.99", "100.64.0.100"],
+      },
+    ],
+  });
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+    async (_, entries) =>
+      new Map(
+        [...entries].map((name) => [name, { name, user: "worker", port: "22", family: undefined }]),
+      ),
+  );
+
+  const coveredByTags = new Set<string>();
+  const { targets } = await resolveHosts(
+    places(),
+    [
+      "alias-unique-v6",
+      "alias-disambiguated",
+      "alias-shared-two",
+      "alias-shared-three",
+      "tag:build",
+    ],
+    {
+      remoteCommand: "true",
+      coveredByTags,
+      cached: {
+        "tag-peer:id:p1": {
+          destinations: ["alias-unique-v6"],
+          endpoint: '["100.64.0.1","worker","22"]',
+        },
+      },
+      addresses: async (name) => {
+        if (name === "alias-unique-v6") return ["fd7a:0:0::1"];
+        if (name === "alias-disambiguated") return ["100.64.0.99", "100.64.0.2"];
+        if (name === "alias-shared-two") return ["100.64.0.99", "100.64.0.100"];
+        if (name === "alias-shared-three") return ["100.64.0.99"];
+        return [];
+      },
+    },
+  );
+
+  // `alias-unique-v6` matches p1 via same-peer IPv6 normalization; `alias-disambiguated` matches p2
+  // via Set intersection; both shared aliases are rejected as ambiguous and stay explicit.
+  expect(coveredByTags).toEqual(new Set(["alias-unique-v6", "alias-disambiguated"]));
+  expect(targets.map(({ host }) => host)).toEqual([
+    "alias-unique-v6",
+    "alias-disambiguated",
+    "alias-shared-two",
+    "alias-shared-three",
+  ]);
+  expect(targets[0]?.refreshPeer).toEqual({
+    key: "tag-peer:id:p1",
+    endpoint: '["alias-unique-v6","worker","22"]',
+  });
+});
