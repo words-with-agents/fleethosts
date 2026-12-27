@@ -18,6 +18,113 @@ import { quote, shCommand, sshRun } from "./ssh.ts";
 const stoppable = (words: string) =>
   `{ exec 3<&0; g=-; if command -v setsid >/dev/null 2>&1; then setsid sh -c ${quote(words)} </dev/null 3<&- & elif command -v perl >/dev/null 2>&1; then perl -e 'setpgrp(0, 0); exec @ARGV' sh -c ${quote(words)} </dev/null 3<&- & else g=; ${words} </dev/null 3<&- & fi; p=$!; { read -r _ && { while read -r _; do :; done; { sleep 2; kill -s KILL -- $g$p; } & kill -s TERM -- $g$p; }; } <&3 >/dev/null 2>&1 & w=$!; exec 3<&-; wait $p; s=$?; kill $w 2>/dev/null; exit $s; }`;
 
+const isLineStart = (text: string, index: number): boolean => {
+  if (index === 0) return true;
+  const prev = text.charCodeAt(index - 1);
+  return prev === 10 || prev === 13 || prev === 0x2028 || prev === 0x2029;
+};
+
+interface ParsedRemoteStderr {
+  self: boolean;
+  answered: boolean;
+  exitCode?: number;
+  stderr: string;
+}
+
+/**
+ * Splits a remote command's stderr from the `self`, `answered` and `exit` markers in a single
+ * forward scan. The exit line may follow stderr that does not end in a newline, and something the
+ * command left running may write after it.
+ */
+function parseRemoteStderr(rawStderr: string, note: string): ParsedRemoteStderr {
+  const prefix = `${note} `;
+  let answeredStart = -1;
+  let answeredEnd = -1;
+  let exitStart = -1;
+  let exitEnd = -1;
+  let exitCode: number | undefined;
+
+  for (let pos = 0; ;) {
+    const idx = rawStderr.indexOf(prefix, pos);
+    if (idx === -1) break;
+    const after = idx + prefix.length;
+    pos = after;
+
+    if (isLineStart(rawStderr, idx)) {
+      if (rawStderr.startsWith("self", after)) {
+        return { self: true, answered: false, stderr: "" };
+      }
+      if (answeredStart === -1 && rawStderr.startsWith("answered", after)) {
+        answeredStart = idx;
+        let end = after + 8;
+        if (rawStderr.charCodeAt(end) === 13) end++;
+        if (rawStderr.charCodeAt(end) === 10) end++;
+        answeredEnd = end;
+        continue;
+      }
+    }
+
+    if (exitStart === -1 && rawStderr.startsWith("exit ", after)) {
+      let cursor = after + 5;
+      const digitStart = cursor;
+      while (cursor < rawStderr.length) {
+        const code = rawStderr.charCodeAt(cursor);
+        if (code < 48 || code > 57) break;
+        cursor++;
+      }
+      if (cursor > digitStart) {
+        const digitEnd = cursor;
+        if (rawStderr.charCodeAt(cursor) === 13) cursor++;
+        if (rawStderr.charCodeAt(cursor) === 10) {
+          exitStart = idx;
+          exitEnd = cursor + 1;
+          exitCode = Number(rawStderr.slice(digitStart, digitEnd));
+        }
+      }
+    }
+  }
+
+  let stderr: string;
+  if (exitStart === -1) {
+    stderr =
+      answeredStart === -1
+        ? rawStderr
+        : answeredStart === 0
+          ? rawStderr.slice(answeredEnd)
+          : `${rawStderr.slice(0, answeredStart)}${rawStderr.slice(answeredEnd)}`;
+  } else if (answeredStart === -1) {
+    const hasLater = exitEnd < rawStderr.length;
+    const sep = hasLater && exitStart > 0 && rawStderr.charCodeAt(exitStart - 1) !== 10 ? "\n" : "";
+    stderr = hasLater
+      ? `${rawStderr.slice(0, exitStart)}${sep}${rawStderr.slice(exitEnd)}`
+      : rawStderr.slice(0, exitStart);
+  } else if (answeredEnd <= exitStart) {
+    const hasLater = exitEnd < rawStderr.length;
+    // When `answered` abuts `exit` without a newline, any separator inserted before `later`
+    // is consumed as `answered`'s trailing newline.
+    const sep =
+      hasLater && answeredEnd < exitStart && rawStderr.charCodeAt(exitStart - 1) !== 10 ? "\n" : "";
+    const mid = rawStderr.slice(answeredEnd, exitStart);
+    if (answeredStart === 0 && !hasLater) {
+      stderr = mid;
+    } else {
+      const head = answeredStart === 0 ? "" : rawStderr.slice(0, answeredStart);
+      const tail = hasLater ? rawStderr.slice(exitEnd) : "";
+      stderr = `${head}${mid}${sep}${tail}`;
+    }
+  } else {
+    const sep = exitStart > 0 && rawStderr.charCodeAt(exitStart - 1) !== 10 ? "\n" : "";
+    stderr = `${rawStderr.slice(0, exitStart)}${sep}${rawStderr.slice(exitEnd, answeredStart)}${rawStderr.slice(answeredEnd)}`;
+  }
+
+  return {
+    self: false,
+    answered: answeredStart !== -1,
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    stderr,
+  };
+}
+
 /** What a command run with `runOnHosts` gave on one machine. */
 export interface RunResult {
   host: string;
@@ -116,20 +223,9 @@ export async function runOnHosts(
     const tried = await sshRun(places, host, remoteCommand, timeoutMs);
     if ("error" in tried) return unreachable(tried.error);
     const { run } = tried;
-    const told = (what: string) => new RegExp(`^${note} ${what}\r?\n?`, "m");
-    if (told("self").test(run.stderr)) return undefined;
-    const answered = told("answered").test(run.stderr);
-    // The exit line follows stderr that may not end in a newline, and something the command left
-    // running may write after it.
-    const exited = new RegExp(`${note} exit (\\d+)\r?\n`).exec(run.stderr);
-    const exit = exited?.[1];
-    const before = run.stderr.slice(0, exited?.index);
-    const later = exited === null ? "" : run.stderr.slice(exited.index + exited[0].length);
-    const stderr =
-      `${before}${later === "" || /(?:^|\n)$/.test(before) ? "" : "\n"}${later}`.replace(
-        told("answered"),
-        "",
-      );
+    const parsed = parseRemoteStderr(run.stderr, note);
+    if (parsed.self) return undefined;
+    const { answered, exitCode, stderr } = parsed;
     if (!answered)
       return unreachable(
         run.timedOut
@@ -137,11 +233,11 @@ export async function runOnHosts(
           : stderr.trim().split("\n").slice(-3).join(" ") || `ssh exited ${run.code}`,
       );
     // An exit line that got here is the command's, whatever kept the connection open after it.
-    if (exit !== undefined)
+    if (exitCode !== undefined)
       return {
         host,
         reachable: true,
-        exitCode: Number(exit),
+        exitCode,
         stdout: run.stdout,
         stderr,
         ...cut(run),

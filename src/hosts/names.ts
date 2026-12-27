@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 
 const USER = "[A-Za-z0-9._-]+";
 /** A hostname, an ssh_config alias, an IPv4 address, or an IPv6 address with an optional zone. */
-const NAME = "(?:[A-Za-z0-9_][A-Za-z0-9._-]*|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:%[A-Za-z0-9._-]+)?)";
+const NAME = "(?:[A-Za-z0-9_][A-Za-z0-9._-]*|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[A-Za-z0-9._-]+)?)";
 const BRACKETED = "\\[[0-9A-Fa-f:.]+(?:%[A-Za-z0-9._-]+)?\\]";
 const PLAIN_HOST = new RegExp(`^(?:${USER}@)?${NAME}$`);
 const SSH_URL = new RegExp(

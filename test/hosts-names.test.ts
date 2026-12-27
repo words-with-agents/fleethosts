@@ -4,12 +4,19 @@ import { fleetEntryProblem, hostProblem, isTag, tagProblem } from "../src/index.
 describe("hostProblem", () => {
   it.each([
     "vps",
+    "_alias",
     "box.tailnet.ts.net",
     "deploy@prod-01.example.com",
     "100.64.0.5",
+    "127.0.0.1",
+    "::",
+    "::1",
+    "::ffff:192.0.2.128",
     "fd7a:115c:a1e0::1",
     "fe80::1%eth0",
+    "root@::1",
     "root@fd7a:115c:a1e0::1",
+    "root@fe80::1%eth0.1",
     "ssh://box",
     "ssh://deploy@box.example.com:2222",
     "ssh://[::1]:22",
@@ -34,9 +41,15 @@ describe("hostProblem", () => {
 
   it.each([
     "",
+    "@host",
+    "user@",
     "host name",
     "box;whoami",
     "user@host/path",
+    "g::1",
+    "1234::xyz",
+    "fe80::1%",
+    "fe80::1%eth0/bad",
     "ssh://",
     "ssh://::1:22",
     "ssh://box:22/path",
@@ -44,6 +57,15 @@ describe("hostProblem", () => {
     "ssh://-oProxyCommand=id",
   ])("rejects invalid host %j", (target) => {
     expect(hostProblem(target)).toMatch(/is not a host name/);
+  });
+
+  it("rejects long colon-heavy invalid hosts in linear time", () => {
+    const inputs = [`${":".repeat(20_000)}!`, `user@${"a:".repeat(10_000)}!`];
+    const start = performance.now();
+    for (const input of inputs) {
+      expect(hostProblem(input)).toMatch(/is not a host name/);
+    }
+    expect(performance.now() - start).toBeLessThan(200);
   });
 });
 

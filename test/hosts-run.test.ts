@@ -307,6 +307,197 @@ describe.skipIf(isWindows)("running a command on hosts", () => {
     }
   });
 
+  it("parses remote stderr markers across CRLF, trailing output, ordering and malformed lines", async () => {
+    const m = machine();
+    const script = join(m.root, "stderr-ssh.mjs");
+    // Emits raw stderr scenarios keyed by host name, substituting the run's random marker word.
+    writeFileSync(
+      script,
+      `import { writeSync } from "node:fs";
+const args = process.argv.slice(2);
+while (args[0] === "-o") args.splice(0, 2);
+if (args[0] === "--") args.shift();
+const [host, asked] = args;
+const encoded = /e=([A-Za-z0-9+/=]*);/.exec(asked)?.[1] ?? "";
+const decoded = Buffer.from(encoded, "base64").toString();
+const note = /fleet-run: [0-9a-f]+/.exec(decoded)?.[0] ?? "";
+const cases = {
+  empty: { stderr: "", code: 1 },
+  plainLf: { stderr: \`\${note} answered\\nhello\\n\${note} exit 0\\n\`, code: 0 },
+  crlf: { stderr: \`\${note} answered\\r\\nline1\\r\\n\${note} exit 7\\r\\n\`, code: 7 },
+  noNlNoTrail: { stderr: \`\${note} answered\\npartial\${note} exit 3\\n\`, code: 3 },
+  noNlWithTrail: { stderr: \`\${note} answered\\npartial\${note} exit 4\\nlate\\n\`, code: 4 },
+  nlWithTrail: { stderr: \`\${note} answered\\nfirst\\n\${note} exit 2\\nsecond\\n\`, code: 2 },
+  exitMissingNl: { stderr: \`\${note} answered\\noutput\\n\${note} exit 0\`, code: 0 },
+  badThenGoodExit: { stderr: \`\${note} answered\\n\${note} exit nope\\n\${note} exit 12\\n\`, code: 12 },
+  dupMarkers: { stderr: \`\${note} answered\\n\${note} answered\\nbody\\n\${note} exit 5\\n\${note} exit 9\\n\`, code: 5 },
+  selfAfterExit: { stderr: \`\${note} answered\\nbody\\n\${note} exit 0\\n\${note} self\\n\`, code: 0 },
+  selfMidLine: { stderr: \`\${note} answered\\nprefix\${note} self\\n\${note} exit 0\\n\`, code: 0 },
+  answeredMidLine: { stderr: \`prefix\${note} answered\\n\${note} exit 0\\n\`, code: 0 },
+  answeredAfterExit: { stderr: \`before\${note} exit 6\\n\${note} answered\\nafter\\n\`, code: 6 },
+  answeredAbutsExit: { stderr: \`\${note} answered\${note} exit 8\\nlate\\n\`, code: 8 },
+  answeredCrAbutsExit: { stderr: \`head\\n\${note} answered\\r\${note} exit 8\\nlate\\n\`, code: 8 },
+  bannerBefore: { stderr: \`MOTD\\n\${note} answered\\nbody\\n\${note} exit 0\\n\`, code: 0 },
+  noExitDrop: { stderr: \`\${note} answered\\nrunning...\\n\`, code: 255 },
+  unreachableLines: { stderr: "line1\\nline2\\nline3\\nline4\\n", code: 255 },
+};
+const chosen = cases[host];
+if (chosen.stderr) writeSync(2, chosen.stderr);
+process.exit(chosen.code);`,
+    );
+    vi.stubEnv("FLEETTEST_SSH", script);
+    try {
+      const targets = [
+        "empty",
+        "plainLf",
+        "crlf",
+        "noNlNoTrail",
+        "noNlWithTrail",
+        "nlWithTrail",
+        "exitMissingNl",
+        "badThenGoodExit",
+        "dupMarkers",
+        "selfAfterExit",
+        "selfMidLine",
+        "answeredMidLine",
+        "answeredAfterExit",
+        "answeredAbutsExit",
+        "answeredCrAbutsExit",
+        "bannerBefore",
+        "noExitDrop",
+        "unreachableLines",
+      ].map((host) => ({ host }));
+
+      const results = await runOnHosts(places(), targets, ["true"], 10_000, { here: false });
+      const byHost = new Map(results.map((r) => [r.host, r]));
+
+      expect(byHost.has("selfAfterExit")).toBe(false);
+      expect(byHost.get("empty")).toEqual({
+        host: "empty",
+        reachable: false,
+        stdout: "",
+        stderr: "",
+        error: "ssh exited 1",
+      });
+      expect(byHost.get("plainLf")).toEqual({
+        host: "plainLf",
+        reachable: true,
+        exitCode: 0,
+        stdout: "",
+        stderr: "hello\n",
+      });
+      expect(byHost.get("crlf")).toEqual({
+        host: "crlf",
+        reachable: true,
+        exitCode: 7,
+        stdout: "",
+        stderr: "line1\r\n",
+      });
+      expect(byHost.get("noNlNoTrail")).toEqual({
+        host: "noNlNoTrail",
+        reachable: true,
+        exitCode: 3,
+        stdout: "",
+        stderr: "partial",
+      });
+      expect(byHost.get("noNlWithTrail")).toEqual({
+        host: "noNlWithTrail",
+        reachable: true,
+        exitCode: 4,
+        stdout: "",
+        stderr: "partial\nlate\n",
+      });
+      expect(byHost.get("nlWithTrail")).toEqual({
+        host: "nlWithTrail",
+        reachable: true,
+        exitCode: 2,
+        stdout: "",
+        stderr: "first\nsecond\n",
+      });
+      expect(byHost.get("exitMissingNl")).toMatchObject({
+        host: "exitMissingNl",
+        reachable: true,
+        error: "the connection dropped before the command finished",
+      });
+      expect(byHost.get("exitMissingNl")?.exitCode).toBeUndefined();
+      expect(byHost.get("exitMissingNl")?.stderr).toMatch(/^output\nfleet-run: [0-9a-f]+ exit 0$/);
+
+      expect(byHost.get("badThenGoodExit")).toMatchObject({
+        host: "badThenGoodExit",
+        reachable: true,
+        exitCode: 12,
+      });
+      expect(byHost.get("badThenGoodExit")?.stderr).toMatch(/^fleet-run: [0-9a-f]+ exit nope\n$/);
+
+      expect(byHost.get("dupMarkers")).toMatchObject({
+        host: "dupMarkers",
+        reachable: true,
+        exitCode: 5,
+      });
+      expect(byHost.get("dupMarkers")?.stderr).toMatch(
+        /^fleet-run: [0-9a-f]+ answered\nbody\nfleet-run: [0-9a-f]+ exit 9\n$/,
+      );
+
+      expect(byHost.get("selfMidLine")).toMatchObject({
+        host: "selfMidLine",
+        reachable: true,
+        exitCode: 0,
+      });
+      expect(byHost.get("selfMidLine")?.stderr).toMatch(/^prefixfleet-run: [0-9a-f]+ self\n$/);
+
+      expect(byHost.get("answeredMidLine")).toMatchObject({
+        host: "answeredMidLine",
+        reachable: false,
+      });
+      expect(byHost.get("answeredMidLine")?.error).toMatch(/^prefixfleet-run: [0-9a-f]+ answered$/);
+
+      expect(byHost.get("answeredAfterExit")).toEqual({
+        host: "answeredAfterExit",
+        reachable: true,
+        exitCode: 6,
+        stdout: "",
+        stderr: "before\nafter\n",
+      });
+      expect(byHost.get("answeredAbutsExit")).toEqual({
+        host: "answeredAbutsExit",
+        reachable: true,
+        exitCode: 8,
+        stdout: "",
+        stderr: "late\n",
+      });
+      expect(byHost.get("answeredCrAbutsExit")).toEqual({
+        host: "answeredCrAbutsExit",
+        reachable: true,
+        exitCode: 8,
+        stdout: "",
+        stderr: "head\nlate\n",
+      });
+      expect(byHost.get("bannerBefore")).toEqual({
+        host: "bannerBefore",
+        reachable: true,
+        exitCode: 0,
+        stdout: "",
+        stderr: "MOTD\nbody\n",
+      });
+      expect(byHost.get("noExitDrop")).toEqual({
+        host: "noExitDrop",
+        reachable: true,
+        stdout: "",
+        stderr: "running...\n",
+        error: "the connection dropped before the command finished",
+      });
+      expect(byHost.get("unreachableLines")).toEqual({
+        host: "unreachableLines",
+        reachable: false,
+        stdout: "",
+        stderr: "",
+        error: "line2 line3 line4",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(loginShells)("runs the command whole from a %s login shell", async (_, shell) => {
     const m = machine();
     vi.stubEnv("FLEETTEST_SSH", fakeSsh(m).FLEETTEST_SSH);
