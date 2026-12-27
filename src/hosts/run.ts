@@ -24,6 +24,28 @@ const isLineStart = (text: string, index: number): boolean => {
   return prev === 10 || prev === 13 || prev === 0x2028 || prev === 0x2029;
 };
 
+const isTrimSpace = (text: string, index: number): boolean => {
+  const code = text.charCodeAt(index);
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  return code >= 0xa0 && text.charAt(index).trim().length === 0;
+};
+
+/** The last three lines of `text` after trimming, joined by spaces, without splitting the whole string. */
+function lastThreeLines(text: string): string {
+  let end = text.length;
+  while (end > 0 && isTrimSpace(text, end - 1)) end--;
+  if (end === 0) return "";
+  let start = 0;
+  while (start < end && isTrimSpace(text, start)) start++;
+  const nl1 = text.lastIndexOf("\n", end - 1);
+  if (nl1 < start) return text.slice(start, end);
+  const nl2 = text.lastIndexOf("\n", nl1 - 1);
+  if (nl2 < start) return `${text.slice(start, nl1)} ${text.slice(nl1 + 1, end)}`;
+  const nl3 = text.lastIndexOf("\n", nl2 - 1);
+  const firstStart = nl3 < start ? start : nl3 + 1;
+  return `${text.slice(firstStart, nl2)} ${text.slice(nl2 + 1, nl1)} ${text.slice(nl1 + 1, end)}`;
+}
+
 interface ParsedRemoteStderr {
   self: boolean;
   answered: boolean;
@@ -230,7 +252,7 @@ export async function runOnHosts(
       return unreachable(
         run.timedOut
           ? `no answer within ${after}`
-          : stderr.trim().split("\n").slice(-3).join(" ") || `ssh exited ${run.code}`,
+          : lastThreeLines(stderr) || `ssh exited ${run.code}`,
       );
     // An exit line that got here is the command's, whatever kept the connection open after it.
     if (exitCode !== undefined)

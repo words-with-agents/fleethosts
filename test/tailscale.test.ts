@@ -1,9 +1,12 @@
 // Finding the tailscale CLI and reading its status, through fake CLIs in a temporary folder.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import * as execModule from "../src/exec.ts";
 import { tailscaleFallbacks, tailscaleStatus } from "../src/index.ts";
 import { places, scratch } from "./places.ts";
+
+afterEach(() => vi.restoreAllMocks());
 
 describe("finding the tailscale CLI", () => {
   it.skipIf(process.platform === "win32")(
@@ -63,4 +66,62 @@ describe("finding the tailscale CLI", () => {
     ]);
     expect(tailscaleFallbacks("linux")).toEqual([]);
   });
+
+  it.each([
+    { name: "empty", stderr: "", code: 1, expected: "`tailscale status` failed: exit 1" },
+    {
+      name: "whitespace-only",
+      stderr: "  \t\r\n  \n ",
+      code: 2,
+      expected: "`tailscale status` failed: exit 2",
+    },
+    {
+      name: "single line with surrounding whitespace",
+      stderr: "\n\n  not logged in  \n\n",
+      code: 1,
+      expected: "`tailscale status` failed: not logged in",
+    },
+    {
+      name: "single line with trailing CRLF and spaces",
+      stderr: "  single line\r\n   ",
+      code: 1,
+      expected: "`tailscale status` failed: single line",
+    },
+    {
+      name: "two lines",
+      stderr: "first error\nsecond detail\n",
+      code: 1,
+      expected: "`tailscale status` failed: first error",
+    },
+    {
+      name: "five lines with leading blank lines",
+      stderr: "\n\nline1\nline2\nline3\nline4\nline5\n",
+      code: 1,
+      expected: "`tailscale status` failed: line1",
+    },
+    {
+      name: "CRLF multi-line",
+      stderr: "  first\r\nsecond\r\n",
+      code: 1,
+      expected: "`tailscale status` failed: first\r",
+    },
+    {
+      name: "unicode whitespace",
+      stderr: "\ufeff\u00a0daemon down\u00a0\nmore\n",
+      code: 1,
+      expected: "`tailscale status` failed: daemon down\u00a0",
+    },
+  ])(
+    "extracts the first trimmed stderr line on failure ($name)",
+    async ({ stderr, code, expected }) => {
+      vi.spyOn(execModule, "exec").mockResolvedValueOnce({
+        code,
+        stdout: "",
+        stderr,
+        timedOut: false,
+        truncated: false,
+      });
+      expect(await tailscaleStatus(places(), [], 5_000, [])).toEqual({ error: expected });
+    },
+  );
 });

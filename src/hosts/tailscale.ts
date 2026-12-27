@@ -9,6 +9,23 @@ import { hostProblem, tailnetHost } from "./names.ts";
 
 const MAC_APP_CLI = "/Tailscale.app/Contents/MacOS/Tailscale";
 
+const isTrimSpace = (text: string, index: number): boolean => {
+  const code = text.charCodeAt(index);
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  return code >= 0xa0 && text.charAt(index).trim().length === 0;
+};
+
+/** The first line of `text` after trimming, without splitting the whole string. */
+function firstLine(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isTrimSpace(text, start)) start++;
+  while (end > start && isTrimSpace(text, end - 1)) end--;
+  if (start === end) return "";
+  const nl = text.indexOf("\n", start);
+  return nl === -1 || nl >= end ? text.slice(start, end) : text.slice(start, nl);
+}
+
 /**
  * Where Tailscale's installers put its CLI, tried when `tailscale` is not on PATH. The macOS app
  * never puts its CLI on PATH, and over SSH a Mac's PATH has no Homebrew folder either.
@@ -58,7 +75,7 @@ export async function tailscaleStatus(
   if (run.timedOut)
     return { error: `\`tailscale status\` did not answer within ${timeoutMs / 1000} s` };
   if (run.code !== 0) {
-    const said = run.stderr.trim().split("\n")[0] || `exit ${run.code}`;
+    const said = firstLine(run.stderr) || `exit ${run.code}`;
     return { error: `\`tailscale status\` failed: ${said}` };
   }
   let parsed: unknown;

@@ -3,7 +3,7 @@
 import { isIP } from "node:net";
 import { exec } from "../exec.ts";
 import type { Places } from "../places.ts";
-import { hostKey, isTag, sshHostKey, sshTarget } from "./names.ts";
+import { hostKey, hostProblem, isTag, sshHostKey, sshTarget } from "./names.ts";
 import {
   type EffectiveDestination,
   effectiveDestinations,
@@ -36,7 +36,7 @@ const LOOKUP_ADDRESSES = `
   });
 `;
 
-const LOOKUP_CONCURRENCY = 12;
+const GETENT_MAX_NAMES = 8;
 
 function parseGetentAhosts(stdout: string): string[] {
   const ips: string[] = [];
@@ -63,6 +63,10 @@ async function verifyAddressesWithNode(
   const run = await exec(process.execPath, ["-e", LOOKUP_ADDRESSES], {
     input: JSON.stringify(names),
     timeoutMs: budget,
+    env: {
+      ...process.env,
+      UV_THREADPOOL_SIZE: String(Math.min(16, Math.max(4, names.length))),
+    },
   });
   for (const line of run.stdout.split("\n")) {
     if (!line) continue;
@@ -86,7 +90,7 @@ async function verifyAddressesWithGetent(
   const pending = names.values();
   let unavailable = false;
   const results = await Promise.all(
-    Array.from({ length: Math.min(LOOKUP_CONCURRENCY, names.length) }, async () => {
+    Array.from({ length: Math.min(GETENT_MAX_NAMES, names.length) }, async () => {
       for (const name of pending) {
         if (unavailable) return true;
         const remaining = deadline - performance.now();
@@ -126,7 +130,9 @@ async function verifyAddresses(
   if (budget <= 0 || !names.length) return found;
   if (!addresses) {
     const unique = [...new Set(names)];
-    if (process.platform === "linux") await verifyAddressesWithGetent(unique, budget, found);
+    // Each getent call forks a subprocess; above 8 names one Node helper is faster than spawning per host.
+    if (process.platform === "linux" && unique.length <= GETENT_MAX_NAMES)
+      await verifyAddressesWithGetent(unique, budget, found);
     else await verifyAddressesWithNode(unique, budget, found);
     return found;
   }
@@ -289,17 +295,55 @@ function destinationKeys(
 }
 
 /** An address can occur on several peers, or twice on one peer in different IPv6 spellings. */
-function peersByAddress(peers: PeerCandidate[]) {
-  const index = new Map<string, Set<PeerCandidate>>();
-  for (const candidate of peers) {
-    for (const ip of candidate.ips) {
+function peersByAddress(peers: readonly TailscalePeer[]): Map<string, number | Set<number>> {
+  const index = new Map<string, number | Set<number>>();
+  for (let i = 0; i < peers.length; i++) {
+    const peer = peers[i];
+    if (!peer) continue;
+    for (const ip of peer.ips) {
+      if (isIP(ip) === 0 || hostProblem(ip)) continue;
       const key = hostKey(ip);
-      const owners = index.get(key) ?? new Set<PeerCandidate>();
-      owners.add(candidate);
-      index.set(key, owners);
+      const existing = index.get(key);
+      if (existing === undefined) {
+        index.set(key, i);
+      } else if (typeof existing === "number") {
+        if (existing !== i) index.set(key, new Set([existing, i]));
+      } else {
+        existing.add(i);
+      }
     }
   }
   return index;
+}
+
+const ownerHas = (entry: number | Set<number> | undefined, peerIndex: number): boolean =>
+  typeof entry === "number" ? entry === peerIndex : (entry?.has(peerIndex) ?? false);
+
+function matchUniquePeer(
+  index: ReadonlyMap<string, number | Set<number>>,
+  first: string,
+  rest: readonly string[],
+): number | undefined {
+  const owners = index.get(first);
+  if (owners === undefined) return undefined;
+  if (typeof owners === "number") {
+    for (const key of rest) if (!ownerHas(index.get(key), owners)) return undefined;
+    return owners;
+  }
+  let matched: number | undefined;
+  for (const peerIndex of owners) {
+    let all = true;
+    for (const key of rest) {
+      if (!ownerHas(index.get(key), peerIndex)) {
+        all = false;
+        break;
+      }
+    }
+    if (!all) continue;
+    if (matched !== undefined) return undefined;
+    matched = peerIndex;
+  }
+  return matched;
 }
 
 /**
@@ -314,14 +358,14 @@ async function matchPeers(
 ) {
   const { explicit, tagNames, probes, variants, cachedDestinations, peerOf, aliases, refresh } =
     state;
-  const peers = listed.map((peer, index): PeerCandidate => ({
-    peer,
-    index,
-    ...peerDestinations(peer, magicDNS),
-  }));
-  const tagged = peers.filter(({ peer }) =>
-    peer.tags.some((tag) => tagNames.has(tag.toLowerCase())),
-  );
+  const tagged: PeerCandidate[] = [];
+  if (tagNames.size) {
+    for (let index = 0; index < listed.length; index++) {
+      const peer = listed[index];
+      if (peer?.tags.some((tag) => tagNames.has(tag.toLowerCase())))
+        tagged.push({ peer, index, ...peerDestinations(peer, magicDNS) });
+    }
+  }
   const budget = probeBudget(run.timeoutMs);
   const probeTimeout = budget / 2;
   const deadline = performance.now() + budget;
@@ -393,7 +437,7 @@ async function matchPeers(
     for (const [entry, target] of more) effective.set(entry, target);
     await resolveUnqueried(more.values(), remaining());
   }
-  let byAddress: ReturnType<typeof peersByAddress> | undefined;
+  let byAddress: Map<string, number | Set<number>> | undefined;
   for (const entry of explicit) {
     const target = effective.get(entry);
     if (!target) continue;
@@ -401,16 +445,14 @@ async function matchPeers(
     if (endpoint) aliases.set(entry, endpoint);
     const [first, ...rest] = destinationKeys(target, found);
     if (!first) continue;
-    const index = (byAddress ??= peersByAddress(peers));
-    const candidates = [...(index.get(first) ?? [])].filter((peer) =>
-      rest.every((key) => index.get(key)?.has(peer)),
-    );
-    const candidate = candidates.length === 1 ? candidates[0] : undefined;
-    if (!candidate) continue;
-    if (tagged.length) peerOf.set(entry, { ...candidate, target });
-    const key = stablePeerKey(candidate.peer);
-    if (cachedDestinations.has(entry) && candidate.ips.length && key && endpoint)
-      refresh.set(entry, { key, endpoint });
+    const index = (byAddress ??= peersByAddress(listed));
+    const peerIndex = matchUniquePeer(index, first, rest);
+    if (peerIndex === undefined) continue;
+    const peer = listed[peerIndex];
+    if (!peer) continue;
+    if (tagged.length) peerOf.set(entry, { peer, index: peerIndex, target });
+    const key = stablePeerKey(peer);
+    if (cachedDestinations.has(entry) && key && endpoint) refresh.set(entry, { key, endpoint });
   }
   for (const { candidate, reaches } of taggedPeers) {
     const selected = tagDestination(candidate, effective, reaches, run.retryRoutes);

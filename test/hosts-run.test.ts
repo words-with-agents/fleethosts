@@ -498,6 +498,71 @@ process.exit(chosen.code);`,
     }
   });
 
+  it("extracts the last three trimmed stderr lines across edge cases when ssh never answers", async () => {
+    const m = machine();
+    const script = join(m.root, "stderr-tail-ssh.mjs");
+    writeFileSync(
+      script,
+      `import { writeSync } from "node:fs";
+const args = process.argv.slice(2);
+while (args[0] === "-o") args.splice(0, 2);
+if (args[0] === "--") args.shift();
+const [host] = args;
+const cases = {
+  empty: "",
+  whitespaceOnly: "  \\t\\r\\n \\n  ",
+  oneLine: "\\n\\n  only line  \\n\\n",
+  leadingNewlinesOneLine: "\\n\\n\\nsolo\\n",
+  twoLines: "first\\nsecond\\n",
+  threeLines: "a\\nb\\nc\\n",
+  fiveLines: "l1\\nl2\\nl3\\nl4\\nl5\\n\\n",
+  crlfFour: "c1\\r\\nc2\\r\\nc3\\r\\nc4\\r\\n",
+  blankInterior: "\\n\\na\\n\\n\\nb\\n",
+  unicodeSpaces: "\\ufeff\\u00a0alpha\\nbeta\\u00a0\\n",
+};
+const stderr = cases[host];
+if (stderr) writeSync(2, stderr);
+process.exit(255);`,
+    );
+    vi.stubEnv("FLEETTEST_SSH", script);
+    try {
+      const hosts = [
+        "empty",
+        "whitespaceOnly",
+        "oneLine",
+        "leadingNewlinesOneLine",
+        "twoLines",
+        "threeLines",
+        "fiveLines",
+        "crlfFour",
+        "blankInterior",
+        "unicodeSpaces",
+      ];
+      const results = await runOnHosts(
+        places(),
+        hosts.map((host) => ({ host })),
+        ["true"],
+        10_000,
+        { here: false },
+      );
+      const errors = Object.fromEntries(results.map((r) => [r.host, r.error]));
+      expect(errors).toEqual({
+        empty: "ssh exited 255",
+        whitespaceOnly: "ssh exited 255",
+        oneLine: "only line",
+        leadingNewlinesOneLine: "solo",
+        twoLines: "first second",
+        threeLines: "a b c",
+        fiveLines: "l3 l4 l5",
+        crlfFour: "c2\r c3\r c4",
+        blankInterior: "  b",
+        unicodeSpaces: "alpha beta",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(loginShells)("runs the command whole from a %s login shell", async (_, shell) => {
     const m = machine();
     vi.stubEnv("FLEETTEST_SSH", fakeSsh(m).FLEETTEST_SSH);
