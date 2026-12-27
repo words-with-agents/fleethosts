@@ -493,6 +493,24 @@ function nameTargets(
   return { namedTargets, explicitPeers };
 }
 
+/** Peers grouped by lowercased requested tag, preserving tailnet order without repeating a peer. */
+function peersByTag(
+  peers: readonly TailscalePeer[],
+  wanted: ReadonlySet<string>,
+): Map<string, TailscalePeer[]> {
+  const index = new Map<string, TailscalePeer[]>();
+  for (const peer of peers) {
+    for (const raw of peer.tags) {
+      const tag = raw.toLowerCase();
+      if (!wanted.has(tag)) continue;
+      const list = index.get(tag);
+      if (!list) index.set(tag, [peer]);
+      else if (list[list.length - 1] !== peer) list.push(peer);
+    }
+  }
+  return index;
+}
+
 /**
  * The hosts to run on: the explicit ones as they are, and each `tag:` entry as every tailnet
  * machine with that tag, preferring MagicDNS and falling back to a Tailscale IP. Online tag
@@ -538,6 +556,8 @@ export async function resolveHosts(
       : { peers: [], magicDNS: true };
   if ("peers" in answer) await matchPeers(places, run, state, answer);
   const { namedTargets, explicitPeers } = nameTargets(run, state);
+  const byTag =
+    "peers" in answer && state.tagNames.size ? peersByTag(answer.peers, state.tagNames) : undefined;
   const warnings: string[] = [];
   const taggedTargets = new Map<TailscalePeer, FleetTarget>();
   const enrollment = new Map<string, FleetTarget[] | null>();
@@ -553,8 +573,7 @@ export async function resolveHosts(
       targets.add({ host: entry, via: entry, error: answer.error });
       continue;
     }
-    const tag = entry.toLowerCase();
-    const matches = answer.peers.filter((peer) => peer.tags.some((t) => t.toLowerCase() === tag));
+    const matches = byTag?.get(entry.toLowerCase()) ?? [];
     if (matches.length === 0)
       warnings.push(`${entry} matches no machine on your tailnet besides this one`);
     const requiredTargets: FleetTarget[] = [];
@@ -613,14 +632,14 @@ export async function notInFleet(
   const named = new Set<string>();
   /** The named hosts by `variant`, in fleet order: the spellings that may be one machine. */
   const variants = new Map<string, string[]>();
-  const name = (entry: string) => {
+  for (const entry of entries) {
+    if (isTag(entry)) continue;
     const { exact, variant } = target(entry);
     named.add(exact);
     const group = variants.get(variant);
     if (group) group.push(entry);
     else variants.set(variant, [entry]);
-  };
-  for (const entry of entries) if (!isTag(entry)) name(entry);
+  }
   const selectors = entries.filter(isTag);
   const tags = new Set(selectors.map((tag) => tag.toLowerCase()));
   const candidates = wanted.filter((entry) => !isTag(entry) && !named.has(target(entry).exact));
@@ -667,6 +686,23 @@ export async function notInFleet(
     const resolved = effective.get(entry);
     return resolved ? endpointKey(resolved) : undefined;
   };
+  const variantEndpoints = new Map<string, Set<string>>();
+  const recordEndpoint = (variant: string, key: string) => {
+    let seen = variantEndpoints.get(variant);
+    if (!seen) {
+      seen = new Set<string>();
+      variantEndpoints.set(variant, seen);
+    }
+    seen.add(key);
+  };
+  if (effective.size) {
+    for (const variant of wantedByVariant.keys()) {
+      for (const existing of variants.get(variant) ?? []) {
+        const key = endpoint(existing);
+        if (key !== undefined) recordEndpoint(variant, key);
+      }
+    }
+  }
   const missing: string[] = [];
   for (const entry of wanted) {
     if (isTag(entry)) {
@@ -677,11 +713,11 @@ export async function notInFleet(
     }
     const { exact, variant } = target(entry);
     if (named.has(exact) || tagged.has(entry)) continue;
-    const others = variants.get(variant) ?? [];
-    const actual = others.length ? endpoint(entry) : undefined;
-    if (actual !== undefined && others.some((other) => endpoint(other) === actual)) continue;
+    const actual = effective.size ? endpoint(entry) : undefined;
+    if (actual !== undefined && variantEndpoints.get(variant)?.has(actual)) continue;
     missing.push(entry);
-    name(entry);
+    named.add(exact);
+    if (actual !== undefined) recordEndpoint(variant, actual);
   }
   return missing;
 }

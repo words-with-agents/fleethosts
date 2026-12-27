@@ -741,3 +741,106 @@ it("gives queued variant probes their own timeout", async () => {
     vi.useRealTimers();
   }
 });
+
+it("preserves peer order, deduplicates repeated peer tags, and warns on missing tags", async () => {
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+    magicDNS: true,
+    peers: [
+      {
+        id: "p1",
+        host: "alpha",
+        dns: "alpha.tailnet.ts.net",
+        online: true,
+        tags: ["tag:Web", "tag:web", "tag:ops", "tag:WEB"],
+        ips: ["100.64.0.1"],
+      },
+      {
+        id: "p2",
+        host: "beta",
+        dns: "beta.tailnet.ts.net",
+        online: false,
+        tags: ["tag:ops", "tag:db"],
+        ips: ["100.64.0.2"],
+      },
+      {
+        id: "p3",
+        host: "gamma",
+        dns: "gamma.tailnet.ts.net",
+        online: true,
+        tags: ["tag:WEB", "tag:other"],
+        ips: ["100.64.0.3"],
+      },
+    ],
+  });
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+    async (_, entries) =>
+      new Map(
+        [...entries].map((name) => [name, { name, user: "worker", port: "22", family: undefined }]),
+      ),
+  );
+
+  const { targets, warnings, enrollment } = await resolveHosts(
+    places(),
+    ["tag:web", "tag:missing", "tag:OPS", "tag:WEB"],
+    {
+      remoteCommand: "true",
+      addresses: async (name) => {
+        if (name === "alpha.tailnet.ts.net") return ["100.64.0.1"];
+        if (name === "gamma.tailnet.ts.net") return ["100.64.0.3"];
+        return [];
+      },
+    },
+  );
+
+  expect(targets.map(({ host, via, offline }) => ({ host, via, offline }))).toEqual([
+    { host: "alpha.tailnet.ts.net", via: "tag:web", offline: undefined },
+    { host: "gamma.tailnet.ts.net", via: "tag:web", offline: undefined },
+    { host: "beta.tailnet.ts.net", via: "tag:OPS", offline: true },
+  ]);
+  expect(warnings).toEqual(["tag:missing matches no machine on your tailnet besides this one"]);
+  expect(enrollment.get("tag:web")?.map(({ host }) => host)).toEqual([
+    "alpha.tailnet.ts.net",
+    "gamma.tailnet.ts.net",
+  ]);
+  expect(enrollment.get("tag:OPS")?.map(({ host }) => host)).toEqual([
+    "alpha.tailnet.ts.net",
+    "beta.tailnet.ts.net",
+  ]);
+  expect(enrollment.get("tag:WEB")?.map(({ host }) => host)).toEqual([
+    "alpha.tailnet.ts.net",
+    "gamma.tailnet.ts.net",
+  ]);
+  expect(enrollment.has("tag:missing")).toBe(false);
+});
+
+it("indexes multiple variant spellings per host in notInFleet while preserving missing order", async () => {
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(async (_, toProbe) => {
+    const routes: Record<string, string | undefined> = {
+      box: "ep-a.ts.net",
+      Box: "ep-b.ts.net",
+      BOx: "ep-b.ts.net",
+      bOx: "ep-c.ts.net",
+      BOX: "ep-c.ts.net",
+      boX: undefined,
+      bOX: "ep-a.ts.net",
+      solo: "ep-solo.ts.net",
+      Solo: "ep-solo-2.ts.net",
+      SOLO: "ep-solo-2.ts.net",
+    };
+    const out = new Map<string, ssh.EffectiveDestination>();
+    for (const entry of toProbe) {
+      const host = routes[entry];
+      if (host) out.set(entry, { name: host, user: "worker", port: "22", family: undefined });
+    }
+    return out;
+  });
+
+  const missing = await notInFleet(
+    places(),
+    ["box", "Box"],
+    ["BOx", "bOx", "BOX", "boX", "bOX", "solo", "Solo", "SOLO"],
+    { remoteCommand: "true" },
+  );
+
+  expect(missing).toEqual(["bOx", "boX", "solo", "Solo"]);
+});
