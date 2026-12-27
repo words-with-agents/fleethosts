@@ -250,7 +250,9 @@ interface Resolution {
 type ResolveRun = Required<
   Pick<ResolveOptions, "remoteCommand" | "timeoutMs" | "retryRoutes" | "dryRun">
 > &
-  Pick<ResolveOptions, "addresses" | "coveredByTags">;
+  Pick<ResolveOptions, "addresses" | "coveredByTags"> & {
+    probed?: Map<string, EffectiveDestination>;
+  };
 
 function startResolution(
   entries: readonly string[],
@@ -437,6 +439,9 @@ async function matchPeers(
     for (const [entry, target] of more) effective.set(entry, target);
     await resolveUnqueried(more.values(), remaining());
   }
+  if (run.probed) {
+    for (const [entry, target] of effective) run.probed.set(entry, target);
+  }
   let byAddress: Map<string, number | Set<number>> | undefined;
   for (const entry of explicit) {
     const target = effective.get(entry);
@@ -553,17 +558,7 @@ function peersByTag(
   return index;
 }
 
-/**
- * The hosts to run on: the explicit ones as they are, and each `tag:` entry as every tailnet
- * machine with that tag, preferring MagicDNS and falling back to a Tailscale IP. Online tag
- * destinations must resolve to the peer after OpenSSH configuration is applied. Tailscale is
- * asked once for tags or to verify a cached tagged destination. Explicit SSH names retain their
- * spelling unless verified to reach the same peer with the same user and port. Numeric IPv6
- * spellings are normalized separately. An explicit host wins over a tag's match for its machine,
- * whatever its user or port, and the first tag wins over later ones. An empty tag or a peer with
- * no usable name or address gets a warning; failures to expand or verify get an `error`.
- */
-export async function resolveHosts(
+async function resolveEntries(
   places: Places,
   entries: readonly string[],
   {
@@ -574,7 +569,8 @@ export async function resolveHosts(
     retryRoutes = false,
     dryRun = false,
     coveredByTags,
-  }: ResolveOptions,
+    probed,
+  }: ResolveOptions & { probed?: Map<string, EffectiveDestination> },
 ): Promise<{
   targets: FleetTarget[];
   warnings: string[];
@@ -589,6 +585,7 @@ export async function resolveHosts(
     dryRun,
     addresses,
     coveredByTags,
+    probed,
   };
   const state = startResolution(entries, cached);
   const answer: Tailnet | { error: string } = state.tagNames.size
@@ -648,6 +645,30 @@ export async function resolveHosts(
 }
 
 /**
+ * The hosts to run on: the explicit ones as they are, and each `tag:` entry as every tailnet
+ * machine with that tag, preferring MagicDNS and falling back to a Tailscale IP. Online tag
+ * destinations must resolve to the peer after OpenSSH configuration is applied. Tailscale is
+ * asked once for tags or to verify a cached tagged destination. Explicit SSH names retain their
+ * spelling unless verified to reach the same peer with the same user and port. Numeric IPv6
+ * spellings are normalized separately. An explicit host wins over a tag's match for its machine,
+ * whatever its user or port, and the first tag wins over later ones. An empty tag or a peer with
+ * no usable name or address gets a warning; failures to expand or verify get an `error`.
+ */
+export function resolveHosts(
+  places: Places,
+  entries: readonly string[],
+  options: ResolveOptions,
+): Promise<{
+  targets: FleetTarget[];
+  warnings: string[];
+  enrollment: Map<string, FleetTarget[] | null>;
+  /** This machine as Tailscale lists it, when Tailscale was asked. */
+  self?: Tailnet["self"];
+}> {
+  return resolveEntries(places, entries, options);
+}
+
+/**
  * The entries of `wanted` that `entries`, a manifest's fleet, does not cover yet: a host not named
  * there and, unless it names a user or a port, not on the tailnet under one of its tags; and a tag
  * not there. Tailscale is asked only when it could matter; when it can't say, a tag covers nothing.
@@ -687,13 +708,15 @@ export async function notInFleet(
   const candidates = wanted.filter((entry) => !isTag(entry) && !named.has(target(entry).exact));
   const bare = candidates.filter((entry) => target(entry).bare);
   const tagged = new Set<string>();
+  const probed = new Map<string, EffectiveDestination>();
   if (selectors.length && bare.length)
-    await resolveHosts(places, [...selectors, ...bare], {
+    await resolveEntries(places, [...selectors, ...bare], {
       remoteCommand,
       cached,
       timeoutMs,
       dryRun: true,
       coveredByTags: tagged,
+      probed,
     });
   const wantedByVariant = new Map<string, { exact: Set<string>; entries: string[] }>();
   for (const entry of candidates) {
@@ -714,16 +737,24 @@ export async function notInFleet(
     for (const entry of existing) toProbe.add(entry);
     for (const entry of group.entries) toProbe.add(entry);
   }
-  const effective = toProbe.size
-    ? await effectiveDestinations(
-        places,
-        toProbe,
-        remoteCommand,
-        timeoutMs,
-        Math.min(750, timeoutMs),
-        "per-probe",
-      )
-    : new Map<string, EffectiveDestination>();
+  const effective = new Map<string, EffectiveDestination>();
+  const remainingProbe = new Set<string>();
+  for (const entry of toProbe) {
+    const known = probed.get(entry);
+    if (known) effective.set(entry, known);
+    else remainingProbe.add(entry);
+  }
+  if (remainingProbe.size) {
+    const more = await effectiveDestinations(
+      places,
+      remainingProbe,
+      remoteCommand,
+      timeoutMs,
+      Math.min(750, timeoutMs),
+      "per-probe",
+    );
+    for (const [entry, resolved] of more) effective.set(entry, resolved);
+  }
   const endpoint = (entry: string) => {
     const resolved = effective.get(entry);
     return resolved ? endpointKey(resolved) : undefined;

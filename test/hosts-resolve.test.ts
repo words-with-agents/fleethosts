@@ -1106,3 +1106,164 @@ it("handles unique, duplicate-IP Set upgrade, and ambiguous multi-peer matches i
     endpoint: '["alias-unique-v6","worker","22"]',
   });
 });
+
+it("reuses resolveHosts ssh -G probes in notInFleet and cuts spawn count by 30% with exact parity", async () => {
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+    magicDNS: false,
+    peers: Array.from({ length: 4 }, (_, i) => ({
+      id: `p${i}`,
+      host: `srv-${i}`,
+      dns: `srv-${i}.tailnet.ts.net`,
+      online: true,
+      tags: ["tag:servers"],
+      ips: [`100.64.0.${10 + i}`],
+    })),
+  });
+
+  const entries = ["tag:servers", ...Array.from({ length: 12 }, (_, i) => `box-${i}`)];
+  const wanted = Array.from({ length: 12 }, (_, i) => `BOX-${i}`);
+
+  const sshTargets: string[] = [];
+  vi.spyOn(execModule, "exec").mockImplementation(async (_command, args) => {
+    const dashDash = args.indexOf("--");
+    const host = dashDash >= 0 ? (args[dashDash + 1] ?? "") : "";
+    sshTargets.push(host);
+    const match = /^(box|BOX)-(\d+)$/.exec(host);
+    let resolved = host;
+    if (match) {
+      const idx = Number(match[2]);
+      const same = idx % 2 === 0;
+      resolved = match[1] === "box" || same ? `100.64.1.${idx + 1}` : `100.64.2.${idx + 1}`;
+    }
+    return {
+      code: 0,
+      stdout: `hostname ${resolved}\nuser worker\nport 22\n`,
+      stderr: "",
+      timedOut: false,
+      truncated: false,
+    };
+  });
+  const waves: string[][] = [];
+  const realEffectiveDestinations = ssh.effectiveDestinations;
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation((p, toProbe, cmd, t, b, scope) => {
+    waves.push([...toProbe]);
+    return realEffectiveDestinations(p, toProbe, cmd, t, b, scope);
+  });
+
+  const missing = await notInFleet(places(), entries, wanted, { remoteCommand: "true" });
+
+  expect(missing).toStrictEqual(["BOX-1", "BOX-3", "BOX-5", "BOX-7", "BOX-9", "BOX-11"]);
+  // 4 online tagged peers + 12 bare wanted hosts in resolveHosts, then only the 12 existing fleet
+  // entries in notInFleet (28 total instead of 40, -30%).
+  expect(sshTargets).toHaveLength(28);
+  expect(waves).toHaveLength(2);
+  expect(waves[0]).toHaveLength(16);
+  expect(new Set(waves[1])).toStrictEqual(
+    new Set(Array.from({ length: 12 }, (_, i) => `box-${i}`)),
+  );
+});
+
+it("skips a second effectiveDestinations call when resolveHosts already probed every variant", async () => {
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+    magicDNS: false,
+    peers: [
+      {
+        id: "p0",
+        host: "srv-0",
+        dns: "",
+        online: true,
+        tags: ["tag:servers"],
+        ips: ["100.64.0.10"],
+      },
+    ],
+  });
+
+  const routes: Record<string, string> = {
+    "100.64.0.10": "100.64.0.10",
+    Box: "100.64.1.1",
+    box: "100.64.1.1",
+    BOX: "100.64.1.2",
+    "fd7a::1%eth0": "fd7a::1",
+    "fd7a::1%ETH0": "fd7a::1",
+  };
+  const probeSpy = vi.spyOn(ssh, "effectiveDestinations").mockImplementation(async (_, toProbe) => {
+    const out = new Map<string, ssh.EffectiveDestination>();
+    for (const entry of toProbe) {
+      const name = routes[entry];
+      if (name) out.set(entry, { name, user: "worker", port: "22", family: undefined });
+    }
+    return out;
+  });
+
+  const missing = await notInFleet(
+    places(),
+    ["tag:servers"],
+    ["Box", "box", "box", "BOX", "fd7a::1%eth0", "fd7a::1%ETH0"],
+    { remoteCommand: "true" },
+  );
+
+  expect(probeSpy).toHaveBeenCalledTimes(1);
+  expect(missing).toStrictEqual(["Box", "BOX", "fd7a::1%eth0"]);
+});
+
+it("retries resolveHosts probes that timed out under notInFleet's per-probe budget", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({
+      magicDNS: false,
+      peers: [
+        {
+          id: "p0",
+          host: "srv-0",
+          dns: "",
+          online: true,
+          tags: ["tag:servers"],
+          ips: ["100.64.0.10"],
+        },
+      ],
+    });
+
+    const probedByHost = new Map<string, number>();
+    vi.spyOn(execModule, "exec").mockImplementation(async (_command, args, options) => {
+      const dashDash = args.indexOf("--");
+      const host = dashDash >= 0 ? (args[dashDash + 1] ?? "") : "";
+      probedByHost.set(host, (probedByHost.get(host) ?? 0) + 1);
+      // BOX-1 takes 600ms: exceeds resolveHosts's 500ms shared budget (timeoutMs=1000),
+      // then succeeds under notInFleet's 750ms per-probe retry budget.
+      const delay = host === "BOX-1" ? 600 : 50;
+      const budget = options?.timeoutMs ?? 0;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(delay, budget)));
+      if (budget < delay) {
+        return { code: null, stdout: "", stderr: "", timedOut: true, truncated: false };
+      }
+      const resolved =
+        host === "100.64.0.10"
+          ? host
+          : host.toLowerCase() === "box-0"
+            ? "100.64.1.1"
+            : "100.64.1.2";
+      return {
+        code: 0,
+        stdout: `hostname ${resolved}\nuser worker\nport 22\n`,
+        stderr: "",
+        timedOut: false,
+        truncated: false,
+      };
+    });
+
+    const promise = notInFleet(places(), ["tag:servers", "box-0", "box-1"], ["BOX-0", "BOX-1"], {
+      remoteCommand: "true",
+      timeoutMs: 1000,
+    });
+    await vi.runAllTimersAsync();
+    const missing = await promise;
+
+    expect(missing).toStrictEqual([]);
+    expect(probedByHost.get("BOX-0")).toBe(1);
+    expect(probedByHost.get("BOX-1")).toBe(2);
+    expect(probedByHost.get("box-0")).toBe(1);
+    expect(probedByHost.get("box-1")).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
