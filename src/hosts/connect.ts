@@ -49,6 +49,7 @@ export async function addressProxy(name: string, args: string[], deadline: numbe
     /^hostname (\S+)$/m.exec(stdout)?.[1] !== name ||
     !/^checkhostip no$/m.test(stdout) ||
     !/^controlmaster false$/m.test(stdout) ||
+    /^connectionattempts (?!1$)/m.test(stdout) ||
     /^proxy(?:command|jump) (?!none$)/im.test(stdout) ||
     /^(?:bindaddress|bindinterface|controlpath|knownhostscommand) /im.test(stdout) ||
     /^(?:proxyusefdpass|verifyhostkeydns|hostbasedauthentication|nohostauthenticationforlocalhost|canonicalizehostname) (?!no$|false$)/m.test(

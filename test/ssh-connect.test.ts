@@ -104,6 +104,7 @@ require("node:net").connect = (_, host) => {
   it.each([
     "hostname alias",
     "proxyjump gateway",
+    "connectionattempts 3",
     "checkhostip yes",
     "bindinterface en0",
     "controlpath /socket",

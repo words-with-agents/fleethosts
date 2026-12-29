@@ -90,16 +90,22 @@ export async function sshRun(
     remoteCommand,
   ];
   const deadline = performance.now() + timeoutMs;
+  let signal: AbortSignal | undefined;
   if (!once && !process.env[variable] && process.platform !== "win32") {
     const proxy = await addressProxy(sshTarget(host).machine, args, deadline);
     if (typeof proxy === "object") return { run: proxy };
     if (performance.now() >= deadline)
       return { run: { code: null, stdout: "", stderr: "", timedOut: true, truncated: false } };
-    if (proxy) args.unshift("-o", proxy);
+    if (proxy) {
+      args.unshift("-o", proxy);
+      // Give SSH and its proxy a process group so a timeout stops pending sockets too.
+      signal = new AbortController().signal;
+    }
   }
   // Output is read whole, so it is not cut to the default tail. stdin stays open for `watched`.
   // stderr keeps its start too, where the host's `answered` line is, however much follows it.
   const run = await exec(command, args, {
+    signal,
     timeoutMs: Math.max(1, deadline - performance.now()),
     maxOutput: 64 * 1024 * 1024,
     stderrHead: 64 * 1024,
