@@ -25,7 +25,7 @@ ssh -o BatchMode=yes build-box true
 
 ## `no answer within <n> s`
 
-The host did not answer before `timeoutMs`. It connected and went quiet, or `timeoutMs` is 10 s or less and the machine is off or packets are dropped. With a longer `timeoutMs`, `ssh` stops connecting after 10 s and gives its own message.
+The host did not answer before `timeoutMs`. On direct UNIX connections, a silent address can give `not reachable: TCP connection timed out` after 3.5 s. SSH still allows up to 10 s for a slow handshake.
 
 Check `ssh build-box true` by hand, or pass a larger `timeoutMs`.
 

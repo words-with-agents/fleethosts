@@ -2,7 +2,8 @@
 import { exec, type ExecResult } from "../exec.ts";
 import { envName, type Places } from "../places.ts";
 import { notInstalled, program } from "../program.ts";
-import { hostProblem, sshHostKey, sshTarget, tailnetHost } from "./names.ts";
+import { directDestination, directSsh } from "./connect.ts";
+import { hostProblem, sshHostKey, sshTarget } from "./names.ts";
 
 export const quote = (script: string) => `'${script.replace(/'/g, `'\\''`)}'`;
 
@@ -90,12 +91,19 @@ export async function sshRun(
   ];
   // Output is read whole, so it is not cut to the default tail. stdin stays open for `watched`.
   // stderr keeps its start too, where the host's `answered` line is, however much follows it.
-  const run = await exec(command, args, {
-    timeoutMs,
-    maxOutput: 64 * 1024 * 1024,
-    stderrHead: 64 * 1024,
-    ...(once ? { input: once.input } : { input: "fleet\n", holdStdin: true }),
-  });
+  const deadline = performance.now() + timeoutMs;
+  const runCommand = (options: string[] = []) =>
+    exec(command, [...options, ...args], {
+      timeoutMs: Math.max(1, deadline - performance.now()),
+      maxOutput: 64 * 1024 * 1024,
+      stderrHead: 64 * 1024,
+      ...(once ? { input: once.input } : { input: "fleet\n", holdStdin: true }),
+    });
+  const direct =
+    !once && !process.env[variable] && process.platform !== "win32"
+      ? await directSsh(args, deadline, runCommand)
+      : undefined;
+  const run = direct ?? (await runCommand());
   if (run.spawnError === "ENOENT") return { error: notInstalled(command, "ssh", variable) };
   return { run };
 }
@@ -120,16 +128,7 @@ async function effectiveDestination(
       timeoutMs: budget,
     },
   );
-  if (run.code !== 0 || run.timedOut || run.truncated) return undefined;
-  if (/^proxy(?:command|jump) (?!none\r?$)/im.test(run.stdout)) return undefined;
-  const name = /^hostname (\S+)\r?$/m.exec(run.stdout)?.[1];
-  if (!name || !tailnetHost(name.replace(/\.$/, ""))) return undefined;
-  return {
-    name,
-    user: /^user (\S+)\r?$/m.exec(run.stdout)?.[1],
-    port: /^port (\d+)\r?$/m.exec(run.stdout)?.[1],
-    family: /^addressfamily (inet6?)\r?$/m.exec(run.stdout)?.[1],
-  };
+  return directDestination(run);
 }
 
 export type EffectiveDestination = NonNullable<Awaited<ReturnType<typeof effectiveDestination>>>;
