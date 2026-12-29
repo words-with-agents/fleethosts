@@ -3,7 +3,8 @@ import { isIP } from "node:net";
 import { exec } from "../exec.ts";
 
 // OpenSSH still authenticates the original host and sends the command once. The proxy
-// chooses only a TCP stream. Starting another address must not cancel a slow first one.
+// chooses only a TCP stream. Give the preferred address half a second before a faster
+// machine at an old address can win. A key failure ends the session without a retry.
 const proxy = `
   const [port, ...hosts] = process.argv.slice(1);
   const sockets = new Set();
@@ -23,7 +24,7 @@ const proxy = `
       process.stdin.on("end", () => socket.destroy()).pipe(socket).pipe(process.stdout);
       socket.on("close", () => process.stdin.destroy());
     });
-  }, i * 150));
+  }, i === 0 ? 0 : 500 + (i - 1) * 150));
 `.replace(/\s+/g, " ");
 
 export async function addressProxy(name: string, args: string[], deadline: number) {

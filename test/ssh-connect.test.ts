@@ -61,6 +61,31 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
     }
   }, 15_000);
 
+  it("keeps a slow first address ahead of a fast second machine", async () => {
+    const calls = fakeOpenSsh();
+    lookup.mockResolvedValue(addresses);
+    const preload = join(scratch("ssh-"), "connect.cjs");
+    writeFileSync(
+      preload,
+      `
+const { Duplex } = require("node:stream");
+require("node:net").connect = (_, host) => {
+  const socket = new Duplex({
+    allowHalfOpen: false,
+    read() { this.push(host); this.push(null); },
+    write(_, __, done) { done(); },
+  });
+  setTimeout(() => socket.emit("connect"), host === "127.0.0.2" ? 400 : 20);
+  return socket;
+};
+`,
+    );
+    vi.stubEnv("NODE_OPTIONS", `--require="${preload}"`);
+    const result = await sshRun(places(), "box", "do-work", 3000);
+    expect(result).toMatchObject({ run: { code: 0, stdout: "127.0.0.2" } });
+    expect(calls()).toEqual(["config", "do-work"]);
+  });
+
   it.each(["single", "slow", "failed"])("runs plain ssh for a %s lookup", async (kind) => {
     const calls = fakeOpenSsh();
     if (kind === "single") lookup.mockResolvedValue(addresses.slice(1));
