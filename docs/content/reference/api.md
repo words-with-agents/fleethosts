@@ -109,7 +109,7 @@ function runOnHosts(
 ): Promise<RunResult[]>
 ```
 
-Runs `argv` in parallel (`timeoutMs`: `30_000`, bounding connect and run, with connecting given `min(10_000, timeoutMs)` ms of it; throwing resolver rejects). See [Run a command](/guide/hosts#run-a-command) and [Timeouts and cancels](/concepts/stopping).
+Runs `argv` in parallel. `timeoutMs` (default `30_000`) covers connection and command. SSH gets up to 10 s to connect. A throwing resolver rejects. See [Run a command](/guide/hosts#run-a-command) and [Timeouts and cancels](/concepts/stopping).
 
 | `here` | Runs here | Targets matching this machine |
 | --- | --- | --- |
@@ -166,7 +166,7 @@ function sshRoute(places: Places, host: string, remoteCommand: string, timeoutMs
 
 | Function | Description |
 | --- | --- |
-| `sshRun` | Batch mode, compression, writes `"fleet\n"`, holds stdin open, 64 MiB caps, 64 KiB `stderrHead`; `{ run }` ([`ExecResult`](/reference/exec#execresult)) or `{ error }` on bad `host` or missing `ssh`. With `once`: sends `input`, closes stdin, fresh connection, known host keys, no terminal or forwarding, `connectTimeoutMs` for `ConnectTimeout`. |
+| `sshRun` | Returns `{ run }` or `{ error }`. Sends `"fleet\n"` and holds stdin open. With `once`, sends `input` and closes stdin on a fresh connection with a known host key and no forwarding. |
 | `shCommand` | Wraps `script` in base64 for `sh -c`. |
 | `sshRoute` | Queries `ssh -G` within `budget` ms for `endpoint` (host, user, port) and `route` (endpoint and address family); `{}` on timeout, error, bad hostname or proxy. |
 
