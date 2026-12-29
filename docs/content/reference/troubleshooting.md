@@ -25,7 +25,7 @@ ssh -o BatchMode=yes build-box true
 
 ## `no answer within <n> s`
 
-The host did not answer before `timeoutMs`. On direct UNIX connections, a silent address can give `not reachable: TCP connection timed out` after 3.5 s. SSH still allows up to 10 s for a slow handshake.
+The host did not answer before `timeoutMs`. SSH allows up to 10 s to connect. When a direct UNIX host name resolves quickly to several addresses, fleethosts tries them 150 ms apart. SSH checks the host key on the first TCP connection. If that check fails, the command stops.
 
 Check `ssh build-box true` by hand, or pass a larger `timeoutMs`.
 

@@ -166,7 +166,7 @@ function sshRoute(places: Places, host: string, remoteCommand: string, timeoutMs
 
 | Function | Description |
 | --- | --- |
-| `sshRun` | Direct OpenSSH connections on UNIX allow 1.5 s for DNS and 3.5 s for TCP per address. The first authenticated connection runs the command once. Batch mode, compression, writes `"fleet\n"`, holds stdin open, 64 MiB caps, 64 KiB `stderrHead`; `{ run }` ([`ExecResult`](/reference/exec#execresult)) or `{ error }` on bad `host` or missing `ssh`. With `once`: sends `input`, closes stdin, fresh connection, known host keys, no terminal or forwarding, `connectTimeoutMs` for `ConnectTimeout`. |
+| `sshRun` | Returns `{ run }` or `{ error }`. Sends `"fleet\n"` and holds stdin open. With `once`, sends `input` and closes stdin on a fresh connection with a known host key and no forwarding. |
 | `shCommand` | Wraps `script` in base64 for `sh -c`. |
 | `sshRoute` | Queries `ssh -G` within `budget` ms for `endpoint` (host, user, port) and `route` (endpoint and address family); `{}` on timeout, error, bad hostname or proxy. |
 
