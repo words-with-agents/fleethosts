@@ -408,7 +408,8 @@ async function matchPeers(
     for (const [name, ips] of more) found.set(name, ips);
   };
   // Leave time for IP probes even when an ssh rewrite points at a stalled resolver.
-  await resolveUnqueried(effective.values(), remaining() / (canFallback ? 2 : 1));
+  if (listed.length)
+    await resolveUnqueried(effective.values(), remaining() / (canFallback ? 2 : 1));
   const taggedPeers = tagged.map((candidate) => {
     const keys = new Set(candidate.ips.map(hostKey));
     return {

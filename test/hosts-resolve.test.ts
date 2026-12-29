@@ -46,6 +46,23 @@ it.each([
   },
 );
 
+it("keeps SSH aliases together without looking up cached names when no peers remain", async () => {
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({ magicDNS: false, peers: [] });
+  const endpoint = { name: "box", user: "worker", port: "22", family: undefined };
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(
+    async (_, entries) => new Map([...entries].map((name) => [name, endpoint])),
+  );
+  const addresses = vi.fn(async () => ["100.64.0.1"]);
+  const destinations = ["box", "alias"];
+  const { targets } = await resolveHosts(places(), destinations, {
+    remoteCommand: "true",
+    cached: { "tag-peer:id:old": { destinations, endpoint: '["box","worker","22"]' } },
+    addresses,
+  });
+  expect(targets).toEqual([{ host: "box" }]);
+  expect(addresses).not.toHaveBeenCalled();
+});
+
 it("probes only primary MagicDNS names in wave 1 and overlaps DNS lookups with ssh -G", async () => {
   vi.spyOn(tailscale, "tailnet").mockResolvedValue({
     magicDNS: true,
