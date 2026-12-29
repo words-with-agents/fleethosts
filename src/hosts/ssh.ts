@@ -92,6 +92,9 @@ export async function sshRun(
   const deadline = performance.now() + timeoutMs;
   if (!once && !process.env[variable] && process.platform !== "win32") {
     const proxy = await addressProxy(sshTarget(host).machine, args, deadline);
+    if (typeof proxy === "object") return { run: proxy };
+    if (performance.now() >= deadline)
+      return { run: { code: null, stdout: "", stderr: "", timedOut: true, truncated: false } };
     if (proxy) args.unshift("-o", proxy);
   }
   // Output is read whole, so it is not cut to the default tail. stdin stays open for `watched`.

@@ -1,4 +1,3 @@
-import type { LookupAddress } from "node:dns";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
@@ -6,12 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { sshRun } from "../src/index.ts";
 import { places, scratch } from "./places.ts";
 
-const lookup = vi.hoisted(() => vi.fn<() => Promise<LookupAddress[]>>());
-vi.mock("node:dns/promises", () => ({ lookup }));
-
 afterEach(() => {
   vi.unstubAllEnvs();
-  vi.resetAllMocks();
 });
 
 const addresses = ["127.0.0.2", "127.0.0.1"].map((address) => ({ address, family: 4 }));
@@ -20,6 +15,20 @@ function fakeOpenSsh(extra = "") {
   const dir = scratch("ssh-");
   vi.stubEnv("PATH", dir + delimiter + process.env.PATH);
   const calls = join(dir, "calls");
+  const dns = join(dir, "dns.cjs");
+  writeFileSync(
+    dns,
+    `
+    require("node:dns").lookup = (_, options, done) => {
+      require("node:fs").appendFileSync(${JSON.stringify(calls)}, "lookup\\n");
+      if (process.env.TEST_LOOKUP === "slow") return setInterval(() => {}, 1000);
+      if (process.env.TEST_LOOKUP === "failed") return done(new Error("not found"));
+      const answers = ${JSON.stringify(addresses)};
+      done(null, process.env.TEST_LOOKUP === "single" ? answers.slice(1) : answers);
+    };
+  `,
+  );
+  vi.stubEnv("NODE_OPTIONS", `--require="${dns}"`);
   writeFileSync(
     join(dir, "ssh"),
     `#!/usr/bin/env node
@@ -27,7 +36,7 @@ const args = process.argv.slice(2);
 const config = args.includes("-G");
 require("node:fs").appendFileSync(${JSON.stringify(calls)}, (config ? "config" : args.at(-1)) + "\\n");
 if (config) {
-  console.log("hostname box\\ncheckhostip ${extra === "checkhostip yes" ? "yes" : "no"}\\ncontrolmaster false");
+  console.log("hostname ${extra === "hostname alias" ? "alias" : "box"}\\ncheckhostip ${extra === "checkhostip yes" ? "yes" : "no"}\\ncontrolmaster false");
   console.log(${JSON.stringify(extra)});
 } else {
   const proxy = args.find(arg => arg.startsWith("ProxyCommand="));
@@ -43,7 +52,6 @@ if (config) {
 describe.skipIf(process.platform === "win32")("direct ssh", () => {
   it("uses the second address for one SSH command and waits for a slow banner", async () => {
     const calls = fakeOpenSsh();
-    lookup.mockResolvedValue(addresses);
     const server = createServer((socket) => {
       socket.resume();
       setTimeout(() => socket.end("SSH-2.0-slow\r\n"), 5000);
@@ -55,7 +63,7 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
       vi.stubEnv("TEST_PORT", String(address.port));
       const result = await sshRun(places(), "box", "do-work", 10_000);
       expect(result).toHaveProperty("run.stdout", "SSH-2.0-slow\r\n");
-      expect(calls().filter((call) => call !== "config")).toEqual(["do-work"]);
+      expect(calls()).toEqual(["config", "lookup", "do-work"]);
     } finally {
       server.close();
     }
@@ -63,7 +71,6 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
 
   it("keeps a slow first address ahead of a fast second machine", async () => {
     const calls = fakeOpenSsh();
-    lookup.mockResolvedValue(addresses);
     const preload = join(scratch("ssh-"), "connect.cjs");
     writeFileSync(
       preload,
@@ -80,30 +87,30 @@ require("node:net").connect = (_, host) => {
 };
 `,
     );
-    vi.stubEnv("NODE_OPTIONS", `--require="${preload}"`);
+    vi.stubEnv("NODE_OPTIONS", `${process.env.NODE_OPTIONS} --require="${preload}"`);
     const result = await sshRun(places(), "box", "do-work", 3000);
     expect(result).toMatchObject({ run: { code: 0, stdout: "127.0.0.2" } });
-    expect(calls()).toEqual(["config", "do-work"]);
+    expect(calls()).toEqual(["config", "lookup", "do-work"]);
   });
 
   it.each(["single", "slow", "failed"])("runs plain ssh for a %s lookup", async (kind) => {
     const calls = fakeOpenSsh();
-    if (kind === "single") lookup.mockResolvedValue(addresses.slice(1));
-    if (kind === "slow") lookup.mockReturnValue(new Promise(() => {}));
-    if (kind === "failed") lookup.mockRejectedValue(new Error("not found"));
+    vi.stubEnv("TEST_LOOKUP", kind);
     const result = await sshRun(places(), "box", "do-work", 3000);
     expect(result).toHaveProperty("run.stdout", "native\n");
-    expect(calls()).toEqual(["do-work"]);
+    expect(calls()).toEqual(["config", "lookup", "do-work"]);
   });
 
-  it.each(["proxyjump gateway", "checkhostip yes", "bindinterface en0", "controlpath /socket"])(
-    "leaves routing to ssh with %s",
-    async (extra) => {
-      const calls = fakeOpenSsh(extra);
-      lookup.mockResolvedValue(addresses);
-      const result = await sshRun(places(), "box", "do-work", 3000);
-      expect(result).toHaveProperty("run.stdout", "native\n");
-      expect(calls().filter((call) => call !== "config")).toEqual(["do-work"]);
-    },
-  );
+  it.each([
+    "hostname alias",
+    "proxyjump gateway",
+    "checkhostip yes",
+    "bindinterface en0",
+    "controlpath /socket",
+  ])("leaves routing to ssh with %s", async (extra) => {
+    const calls = fakeOpenSsh(extra);
+    const result = await sshRun(places(), "box", "do-work", 3000);
+    expect(result).toHaveProperty("run.stdout", "native\n");
+    expect(calls()).toEqual(["config", "do-work"]);
+  });
 });
