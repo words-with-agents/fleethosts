@@ -41,12 +41,48 @@ if (config) {
 } else {
   const proxy = args.find(arg => arg.startsWith("ProxyCommand="));
   if (!proxy) console.log("native");
+  else if (process.env.TEST_CHECK_KEY) {
+    const host = require("node:child_process").execSync(proxy.slice(13).replace("%p", "22"), { encoding: "utf8" });
+    const diagnostic = text => args.includes("-E")
+      ? require("node:fs").appendFileSync(args[args.indexOf("-E") + 1], text)
+      : process.stderr.write(text);
+    if (process.env.TEST_CHECK_KEY === "unknown") {
+      diagnostic("Different key warning\\r\\nHost key verification failed.\\r\\n");
+    } else if (process.env.TEST_CHECK_KEY === "all" || (process.env.TEST_CHECK_KEY === "old" && host === "127.0.0.2")) {
+      diagnostic("@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\\r\\nHost key for " + host + " has changed and you have requested strict checking.\\r\\nHost key verification failed.\\r\\n");
+    } else {
+      diagnostic("debug1: Sending command: Host key verification failed.\\r\\n");
+      console.log(host);
+      console.error("Host key verification failed.");
+    }
+    process.exitCode = 255;
+  }
   else require("node:child_process").execSync(proxy.slice(13).replace("%p", process.env.TEST_PORT), { stdio: "inherit" });
 }
 `,
     { mode: 0o755 },
   );
   return () => readFileSync(calls, "utf8").trim().split("\n");
+}
+
+function mockConnections(delay = 0) {
+  const preload = join(scratch("ssh-"), "connect.cjs");
+  writeFileSync(
+    preload,
+    `
+const { Duplex } = require("node:stream");
+require("node:net").connect = (_, host) => {
+  const socket = new Duplex({
+    allowHalfOpen: false,
+    read() { this.push(host); this.push(null); },
+    write(_, __, done) { done(); },
+  });
+  setTimeout(() => socket.emit("connect"), host === "127.0.0.2" ? ${delay} : 20);
+  return socket;
+};
+`,
+  );
+  vi.stubEnv("NODE_OPTIONS", `${process.env.NODE_OPTIONS} --require="${preload}"`);
 }
 
 describe.skipIf(process.platform === "win32")("direct ssh", () => {
@@ -71,27 +107,45 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
 
   it("keeps a slow first address ahead of a fast second machine", async () => {
     const calls = fakeOpenSsh();
-    const preload = join(scratch("ssh-"), "connect.cjs");
-    writeFileSync(
-      preload,
-      `
-const { Duplex } = require("node:stream");
-require("node:net").connect = (_, host) => {
-  const socket = new Duplex({
-    allowHalfOpen: false,
-    read() { this.push(host); this.push(null); },
-    write(_, __, done) { done(); },
-  });
-  setTimeout(() => socket.emit("connect"), host === "127.0.0.2" ? 400 : 20);
-  return socket;
-};
-`,
-    );
-    vi.stubEnv("NODE_OPTIONS", `${process.env.NODE_OPTIONS} --require="${preload}"`);
+    mockConnections(400);
     const result = await sshRun(places(), "box", "do-work", 3000);
     expect(result).toMatchObject({ run: { code: 0, stdout: "127.0.0.2" } });
     expect(calls()).toEqual(["config", "lookup", "do-work"]);
   });
+
+  it.each(["old", "all", "none", "unknown"])(
+    "only retries SSH's own changed-key error (%s)",
+    async (which) => {
+      const calls = fakeOpenSsh("stricthostkeychecking true");
+      mockConnections();
+      vi.stubEnv("TEST_CHECK_KEY", which);
+      const result = await sshRun(places(), "box", "do-work", 5000);
+      expect(result).toHaveProperty("run.code", 255);
+      if (which === "unknown") {
+        expect(result).toHaveProperty(
+          "run.stderr",
+          "Different key warning\r\nHost key verification failed.\r\n",
+        );
+      } else if (which === "all") {
+        expect(result).toHaveProperty(
+          "run.stderr",
+          "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nHost key for 127.0.0.2 has changed and you have requested strict checking.\r\nHost key verification failed.\r\n",
+        );
+      } else {
+        expect(result).toHaveProperty(
+          "run.stdout",
+          which === "old" ? "127.0.0.1\n" : "127.0.0.2\n",
+        );
+        expect(result).toHaveProperty(
+          "run.stderr",
+          "debug1: Sending command: Host key verification failed.\r\nHost key verification failed.\n",
+        );
+      }
+      expect(calls().filter((call) => call === "do-work")).toHaveLength(
+        which === "none" || which === "unknown" ? 1 : 2,
+      );
+    },
+  );
 
   it.each(["single", "slow", "failed"])("runs plain ssh for a %s lookup", async (kind) => {
     const calls = fakeOpenSsh();
