@@ -25,9 +25,9 @@ ssh -o BatchMode=yes build-box true
 
 ## `no answer within <n> s`
 
-The host did not answer before `timeoutMs`. SSH allows up to 10 s to connect. When a direct UNIX host name resolves quickly to several addresses, fleethosts gives the first address a 500 ms head start, then tries the others 150 ms apart. If all pending connections fail, it tries the next address immediately. SSH checks the host key on the first TCP connection. If that check fails, the command stops.
+The host did not answer before `timeoutMs`. SSH allows up to 10 s to connect. When a direct UNIX host name resolves quickly to several addresses, fleethosts gives the first address a 500 ms head start, then tries the others 150 ms apart. If all pending connections fail, it tries the next address immediately. SSH checks the host key on the first TCP connection. If OpenSSH reports a changed key before login, fleethosts tries the remaining addresses. If another address works, the command runs without a warning. If none works, you see the first warning after SSH finishes trying the other addresses.
 
-Check `ssh build-box true` by hand, or pass a larger `timeoutMs`.
+You can try `ssh build-box true` by hand, but plain `ssh` stops at the old address if its key has changed. If the machine needs longer to answer, pass a larger `timeoutMs`.
 
 ## `<program>: could not decode the remote script with base64`
 

@@ -1,11 +1,12 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { exec } from "../exec.ts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { exec, type ExecResult } from "../exec.ts";
 
-// OpenSSH still authenticates the original host and sends the command once. The proxy
-// chooses only a TCP stream. Give the preferred address half a second before a faster
-// machine at an old address can win. A key failure ends the session without a retry.
+// Only the byte stream goes to an IP. SSH checks the original name and port.
 const proxy = `
-  const [port, ...hosts] = process.argv.slice(1);
+  const [port, record, ...hosts] = process.argv.slice(1);
   const sockets = new Set();
   let winner;
   let remaining = hosts.length;
@@ -26,6 +27,10 @@ const proxy = `
     socket.once("connect", () => {
       if (winner) return;
       winner = socket;
+      if (record !== "-") {
+        try { require("node:fs").writeFileSync(Buffer.from(record, "base64"), host, { flag: "r+" }); }
+        catch { /* Without a recorded address SSH can still run once. */ }
+      }
       clearTimeout(timer);
       for (const other of sockets) if (other !== socket) other.destroy();
       process.stdin.on("end", () => socket.destroy()).pipe(socket).pipe(process.stdout);
@@ -35,14 +40,62 @@ const proxy = `
   start(500);
 `.replace(/\s+/g, " ");
 
-export async function addressProxy(name: string, args: string[], deadline: number) {
+// Only OpenSSH writes the -E log. A remote command can print the same error and exit 255.
+const changedKey =
+  /(?:^|\n)Host key for .+ has changed and you have requested strict checking\.\r?\nHost key verification failed\.\r?\n$/;
+
+type Run = (options: string[]) => Promise<ExecResult>;
+
+async function tryAddresses(ips: Set<string>, run: Run) {
+  // The proxy command runs in a shell. Keep temporary paths out of its syntax.
+  const transport = (record = "-") =>
+    `ProxyCommand=${process.execPath} -e '${proxy}' %p ${record} ${[...ips].join(" ")}`;
+  let dir: string | undefined;
+  let first: ExecResult | undefined;
+  try {
+    for (;;) {
+      let log: string;
+      let winner: string;
+      try {
+        dir ??= mkdtempSync(join(tmpdir(), "ssh-"));
+        log = join(dir, String(ips.size));
+        winner = log + ".ip";
+        // A full filesystem can still create empty files. Check before starting SSH.
+        writeFileSync(log, "\n");
+        writeFileSync(winner, "-");
+      } catch {
+        // Without a private log, run once and let SSH report its own errors.
+        const result = await run(["-o", transport()]);
+        return { run: result, warning: first?.stderr };
+      }
+      const result = await run([
+        "-E",
+        log,
+        "-o",
+        transport(Buffer.from(winner).toString("base64")),
+      ]);
+      const text = readFileSync(log, "utf8").slice(1);
+      // A login banner goes before the reason SSH failed. On success keep command output last.
+      result.stderr =
+        result.code === 255 && !result.stdout ? result.stderr + text : text + result.stderr;
+      if (result.code !== 255 || result.timedOut || result.stdout || !changedKey.test(text))
+        return { run: result, warning: first?.stderr };
+      first ??= result;
+      if (ips.size === 1 || !ips.delete(readFileSync(winner, "utf8"))) return { run: first };
+    }
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function directSsh(name: string, args: string[], deadline: number, run: Run) {
   if (isIP(name) || !/^[a-zA-Z0-9_./+-]+$/.test(process.execPath)) return;
   // Match the exact command. Never replace a configured route or an IP-based check.
   const config = await exec("ssh", ["-G", ...args], {
     timeoutMs: Math.max(1, deadline - performance.now()),
   });
   const { code, stdout, truncated } = config;
-  if (code === null && !config.spawnError) return config;
+  if (code === null && !config.spawnError) return { run: config };
   if (
     code !== 0 ||
     truncated ||
@@ -73,9 +126,9 @@ export async function addressProxy(name: string, args: string[], deadline: numbe
       "--",
       name,
     ],
-    { timeoutMs: Math.max(1, Math.min(150, deadline - performance.now())) },
+    { timeoutMs: Math.max(1, Math.min(500, deadline - performance.now())) },
   );
-  if (lookup.code === null && !lookup.timedOut && !lookup.spawnError) return lookup;
+  if (lookup.code === null && !lookup.timedOut && !lookup.spawnError) return { run: lookup };
   if (lookup.code !== 0 || lookup.truncated || lookup.timedOut) return;
   const ips = new Set<string>();
   for (const address of lookup.stdout.trim().split("\n")) {
@@ -84,6 +137,5 @@ export async function addressProxy(name: string, args: string[], deadline: numbe
     if (!version || address.includes("%")) return;
     ips.add(address);
   }
-  if (ips.size > 1)
-    return `ProxyCommand=${process.execPath} -e '${proxy}' %p ${[...ips].join(" ")}`;
+  if (ips.size > 1) return tryAddresses(ips, run);
 }
