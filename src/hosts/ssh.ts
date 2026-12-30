@@ -60,6 +60,22 @@ export async function sshRun(
   timeoutMs: number,
   { once }: { once?: SshOnce } = {},
 ): Promise<{ run: ExecResult } | { error: string }> {
+  const tried = await sshAttempt(places, host, remoteCommand, timeoutMs, once);
+  if ("error" in tried) return tried;
+  const { run, warning } = tried;
+  if (warning && (run.timedOut || (run.code === 255 && !run.stdout)))
+    run.stderr = warning + run.stderr;
+  return { run };
+}
+
+// runOnHosts can tell a remote exit 255 from a failed login by its private markers.
+export async function sshAttempt(
+  places: Places,
+  host: string,
+  remoteCommand: string,
+  timeoutMs: number,
+  once?: SshOnce,
+): Promise<{ run: ExecResult; warning?: string } | { error: string }> {
   const problem = hostProblem(host);
   if (problem) return { error: problem };
   const { command, prefix, variable } = sshProgram(places);
@@ -107,9 +123,9 @@ export async function sshRun(
     !once && !process.env[variable] && process.platform !== "win32"
       ? await directSsh(sshTarget(host).machine, args, deadline, runCommand)
       : undefined;
-  const run = direct ?? (await runCommand());
+  const run = direct?.run ?? (await runCommand());
   if (run.spawnError === "ENOENT") return { error: notInstalled(command, "ssh", variable) };
-  return { run };
+  return direct ?? { run };
 }
 
 /**

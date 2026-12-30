@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { exec, type ExecResult } from "../exec.ts";
 import type { Places } from "../places.ts";
 import type { FleetTarget } from "./resolve.ts";
-import { quote, shCommand, sshRun } from "./ssh.ts";
+import { quote, shCommand, sshAttempt } from "./ssh.ts";
 
 /**
  * Runs `words` so that it stops when the connection drops. The command can be anything: one that
@@ -242,7 +242,7 @@ export async function runOnHosts(
     });
     if (error !== undefined) return unreachable(error);
     if (offline) return unreachable("offline in Tailscale");
-    const tried = await sshRun(places, host, remoteCommand, timeoutMs);
+    const tried = await sshAttempt(places, host, remoteCommand, timeoutMs);
     if ("error" in tried) return unreachable(tried.error);
     const { run } = tried;
     const parsed = parseRemoteStderr(run.stderr, note);
@@ -253,7 +253,7 @@ export async function runOnHosts(
         ? `no answer within ${after}`
         : lastThreeLines(stderr) || `ssh exited ${run.code}`;
       const changed = /^Host key for .+ has changed and you have requested strict checking\./m.exec(
-        stderr,
+        tried.warning ?? stderr,
       )?.[0];
       return unreachable(changed && !reason.includes(changed) ? `${changed} ${reason}` : reason);
     }

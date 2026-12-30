@@ -55,6 +55,10 @@ if (config) {
     } else if (mode === "denied" || (mode === "old-denied" && host === "127.0.0.1")) {
       console.error("one\\ntwo\\nthree\\nfour");
       diagnostic("Permission denied (publickey).\\r\\n");
+    } else if (mode === "old-answered" && host === "127.0.0.1") {
+      const script = Buffer.from(args.at(-1).match(/e=([^;]+)/)[1], "base64").toString();
+      const note = script.match(/fleet-run: [a-f0-9]+/)[0];
+      console.error(note + " answered\\ncommand error\\n" + note + " exit 255");
     } else if (mode === "old-silent" && host === "127.0.0.1") {
       setInterval(() => {}, 1000);
     } else if (mode === "unknown") {
@@ -181,6 +185,16 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
     const result = await sshRun(places(), "box", "do-work", 5000);
     expect(result).toMatchObject({ run: { code: 255, stdout: "" } });
     expect(calls()).toEqual(["config", "lookup", "do-work"]);
+  });
+
+  it("keeps an earlier key warning out of an answered command's stderr", async () => {
+    fakeOpenSsh();
+    mockConnections();
+    vi.stubEnv("TEST_CHECK_KEY", "old-answered");
+    const [result] = await runOnHosts(places(), [{ host: "box" }], ["do-work"], 5000, {
+      here: false,
+    });
+    expect(result).toMatchObject({ reachable: true, exitCode: 255, stderr: "command error\n" });
   });
 
   it.each(["denied", "old-denied", "old-silent"])(

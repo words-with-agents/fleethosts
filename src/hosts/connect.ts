@@ -66,7 +66,7 @@ async function tryAddresses(ips: Set<string>, run: Run) {
       } catch {
         // Without a private log, run once and let SSH report its own errors.
         const result = await run(["-o", transport()]);
-        return withWarning(result, first);
+        return { run: result, warning: first?.stderr };
       }
       const result = await run([
         "-E",
@@ -79,19 +79,13 @@ async function tryAddresses(ips: Set<string>, run: Run) {
       result.stderr =
         result.code === 255 && !result.stdout ? result.stderr + text : text + result.stderr;
       if (result.code !== 255 || result.timedOut || result.stdout || !changedKey.test(text))
-        return withWarning(result, first);
+        return { run: result, warning: first?.stderr };
       first ??= result;
-      if (ips.size === 1 || !ips.delete(readFileSync(winner, "utf8"))) return first;
+      if (ips.size === 1 || !ips.delete(readFileSync(winner, "utf8"))) return { run: first };
     }
   } finally {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
-}
-
-function withWarning(result: ExecResult, first?: ExecResult) {
-  if (first && (result.timedOut || (result.code === 255 && !result.stdout)))
-    result.stderr = first.stderr + result.stderr;
-  return result;
 }
 
 export async function directSsh(name: string, args: string[], deadline: number, run: Run) {
@@ -101,7 +95,7 @@ export async function directSsh(name: string, args: string[], deadline: number, 
     timeoutMs: Math.max(1, deadline - performance.now()),
   });
   const { code, stdout, truncated } = config;
-  if (code === null && !config.spawnError) return config;
+  if (code === null && !config.spawnError) return { run: config };
   if (
     code !== 0 ||
     truncated ||
@@ -134,7 +128,7 @@ export async function directSsh(name: string, args: string[], deadline: number, 
     ],
     { timeoutMs: Math.max(1, Math.min(500, deadline - performance.now())) },
   );
-  if (lookup.code === null && !lookup.timedOut && !lookup.spawnError) return lookup;
+  if (lookup.code === null && !lookup.timedOut && !lookup.spawnError) return { run: lookup };
   if (lookup.code !== 0 || lookup.truncated || lookup.timedOut) return;
   const ips = new Set<string>();
   for (const address of lookup.stdout.trim().split("\n")) {
