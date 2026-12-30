@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,7 +27,10 @@ const proxy = `
     socket.once("connect", () => {
       if (winner) return;
       winner = socket;
-      if (record !== "-") require("node:fs").writeFileSync(Buffer.from(record, "base64"), host);
+      if (record !== "-") {
+        try { require("node:fs").writeFileSync(Buffer.from(record, "base64"), host, { flag: "r+" }); }
+        catch { /* Without a recorded address SSH can still run once. */ }
+      }
       clearTimeout(timer);
       for (const other of sockets) if (other !== socket) other.destroy();
       process.stdin.on("end", () => socket.destroy()).pipe(socket).pipe(process.stdout);
@@ -47,39 +50,48 @@ async function tryAddresses(ips: Set<string>, run: Run) {
   // The proxy command runs in a shell. Keep temporary paths out of its syntax.
   const transport = (record = "-") =>
     `ProxyCommand=${process.execPath} -e '${proxy}' %p ${record} ${[...ips].join(" ")}`;
-  let dir: string;
-  try {
-    dir = mkdtempSync(join(tmpdir(), "ssh-"));
-  } catch {
-    // No private log available. Let SSH report its own result without retrying.
-    return run(["-o", transport()]);
-  }
+  let dir: string | undefined;
   let first: ExecResult | undefined;
   try {
     for (;;) {
-      const log = join(dir, String(ips.size));
-      const winner = log + ".ip";
+      let log: string;
+      let winner: string;
+      try {
+        dir ??= mkdtempSync(join(tmpdir(), "ssh-"));
+        log = join(dir, String(ips.size));
+        winner = log + ".ip";
+        // A full filesystem can still create empty files. Check before starting SSH.
+        writeFileSync(log, "\n");
+        writeFileSync(winner, "-");
+      } catch {
+        // Without a private log, run once and let SSH report its own errors.
+        const result = await run(["-o", transport()]);
+        return withWarning(result, first);
+      }
       const result = await run([
         "-E",
         log,
         "-o",
         transport(Buffer.from(winner).toString("base64")),
       ]);
-      const text = existsSync(log) ? readFileSync(log, "utf8") : "";
-      if (!existsSync(winner)) {
-        // With no TCP connection the proxy reports its error before SSH does.
-        result.stderr += text;
-        return result.code === 255 && !result.timedOut && first ? first : result;
-      }
-      result.stderr = text + result.stderr;
+      const text = readFileSync(log, "utf8").slice(1);
+      // A login banner goes before the reason SSH failed. On success keep command output last.
+      result.stderr =
+        result.code === 255 && !result.stdout ? result.stderr + text : text + result.stderr;
       if (result.code !== 255 || result.timedOut || result.stdout || !changedKey.test(text))
-        return result;
+        return withWarning(result, first);
       first ??= result;
       if (ips.size === 1 || !ips.delete(readFileSync(winner, "utf8"))) return first;
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function withWarning(result: ExecResult, first?: ExecResult) {
+  if (first && (result.timedOut || (result.code === 255 && !result.stdout)))
+    result.stderr = first.stderr + result.stderr;
+  return result;
 }
 
 export async function directSsh(name: string, args: string[], deadline: number, run: Run) {
@@ -112,7 +124,6 @@ export async function directSsh(name: string, args: string[], deadline: number, 
     [
       "-e",
       `
-    setTimeout(() => process.exit(1), 150).unref();
     require("node:dns").lookup(process.argv[1], { all: true }, (error, answers) => {
       if (error) process.exit(1);
       for (const { address } of answers) console.log(address);
@@ -121,11 +132,7 @@ export async function directSsh(name: string, args: string[], deadline: number, 
       "--",
       name,
     ],
-    // Bound startup separately so a busy machine still gets 150 ms for the lookup.
-    {
-      timeoutMs: Math.max(1, Math.min(500, deadline - performance.now())),
-      env: { ...process.env, UV_THREADPOOL_SIZE: "1" },
-    },
+    { timeoutMs: Math.max(1, Math.min(500, deadline - performance.now())) },
   );
   if (lookup.code === null && !lookup.timedOut && !lookup.spawnError) return lookup;
   if (lookup.code !== 0 || lookup.truncated || lookup.timedOut) return;

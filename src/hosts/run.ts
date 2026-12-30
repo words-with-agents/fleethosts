@@ -248,12 +248,15 @@ export async function runOnHosts(
     const parsed = parseRemoteStderr(run.stderr, note);
     if (parsed.self) return undefined;
     const { answered, exitCode, stderr } = parsed;
-    if (!answered)
-      return unreachable(
-        run.timedOut
-          ? `no answer within ${after}`
-          : lastThreeLines(stderr) || `ssh exited ${run.code}`,
-      );
+    if (!answered) {
+      const reason = run.timedOut
+        ? `no answer within ${after}`
+        : lastThreeLines(stderr) || `ssh exited ${run.code}`;
+      const changed = /^Host key for .+ has changed and you have requested strict checking\./m.exec(
+        stderr,
+      )?.[0];
+      return unreachable(changed && !reason.includes(changed) ? `${changed} ${reason}` : reason);
+    }
     // An exit line that got here is the command's, whatever kept the connection open after it.
     if (exitCode !== undefined)
       return {

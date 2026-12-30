@@ -2,10 +2,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { sshRun } from "../src/index.ts";
+import { runOnHosts, sshRun } from "../src/index.ts";
 import { places, scratch } from "./places.ts";
 
+vi.mock("node:fs", { spy: true });
+
 afterEach(() => {
+  vi.resetAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -46,9 +49,17 @@ if (config) {
     const diagnostic = text => args.includes("-E")
       ? require("node:fs").appendFileSync(args[args.indexOf("-E") + 1], text)
       : process.stderr.write(text);
-    if (process.env.TEST_CHECK_KEY === "unknown") {
+    const mode = process.env.TEST_CHECK_KEY;
+    if (mode === "remote") {
+      console.error("Host key for box has changed and you have requested strict checking.\\nHost key verification failed.");
+    } else if (mode === "denied" || (mode === "old-denied" && host === "127.0.0.1")) {
+      console.error("one\\ntwo\\nthree\\nfour");
+      diagnostic("Permission denied (publickey).\\r\\n");
+    } else if (mode === "old-silent" && host === "127.0.0.1") {
+      setInterval(() => {}, 1000);
+    } else if (mode === "unknown") {
       diagnostic("Different key warning\\r\\nHost key verification failed.\\r\\n");
-    } else if (process.env.TEST_CHECK_KEY === "all" || (process.env.TEST_CHECK_KEY === "old" && host === "127.0.0.2")) {
+    } else if (mode === "all" || (mode.startsWith("old") && host === "127.0.0.2")) {
       diagnostic("@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\\r\\nHost key for " + host + " has changed and you have requested strict checking.\\r\\nHost key verification failed.\\r\\n");
     } else {
       diagnostic("debug1: Sending command: Host key verification failed.\\r\\n");
@@ -143,6 +154,50 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
       }
       expect(calls().filter((call) => call === "do-work")).toHaveLength(
         which === "none" || which === "unknown" ? 1 : 2,
+      );
+    },
+  );
+
+  it("tries ssh once when the temporary folder cannot store the log", async () => {
+    const calls = fakeOpenSsh();
+    mockConnections();
+    vi.stubEnv("TEST_CHECK_KEY", "old");
+    vi.mocked(writeFileSync).mockImplementationOnce(() => {
+      throw new Error("no space left on device");
+    });
+    const result = await sshRun(places(), "box", "do-work", 5000);
+    expect(result).toHaveProperty("run.code", 255);
+    expect(result).toHaveProperty(
+      "run.stderr",
+      expect.stringContaining("Host key for 127.0.0.2 has changed"),
+    );
+    expect(calls()).toEqual(["config", "lookup", "do-work"]);
+  });
+
+  it("runs a command that writes both host key lines to stderr once", async () => {
+    const calls = fakeOpenSsh();
+    mockConnections();
+    vi.stubEnv("TEST_CHECK_KEY", "remote");
+    const result = await sshRun(places(), "box", "do-work", 5000);
+    expect(result).toMatchObject({ run: { code: 255, stdout: "" } });
+    expect(calls()).toEqual(["config", "lookup", "do-work"]);
+  });
+
+  it.each(["denied", "old-denied", "old-silent"])(
+    "reports why ssh could not log in (%s)",
+    async (which) => {
+      fakeOpenSsh();
+      mockConnections();
+      vi.stubEnv("TEST_CHECK_KEY", which);
+      const [result] = await runOnHosts(places(), [{ host: "box" }], ["do-work"], 2000, {
+        here: false,
+      });
+      expect(result?.reachable).toBe(false);
+      if (which !== "denied") expect(result?.error).toContain("Host key for 127.0.0.2 has changed");
+      expect(result?.error).toContain(
+        which === "old-silent"
+          ? "no answer within 2 s"
+          : "three four Permission denied (publickey).",
       );
     },
   );
