@@ -5,6 +5,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { exec, type ExecResult } from "../exec.ts";
 import type { Places } from "../places.ts";
+import { nameLookup } from "./lookup.ts";
 import type { FleetTarget } from "./resolve.ts";
 import { quote, shCommand, sshAttempt } from "./ssh.ts";
 
@@ -232,7 +233,10 @@ export async function runOnHosts(
     places,
     `echo "${note} answered" >&2; ${self}(${stoppable(words)}); s=$?; echo "${note} exit $s" >&2; exit $s`,
   );
-  const remote = async ({ host, offline, error }: FleetTarget): Promise<RunResult | undefined> => {
+  const remote = async (
+    { host, offline, error }: FleetTarget,
+    lookup: ReturnType<typeof nameLookup>,
+  ): Promise<RunResult | undefined> => {
     const unreachable = (why: string): RunResult => ({
       host,
       reachable: false,
@@ -242,7 +246,7 @@ export async function runOnHosts(
     });
     if (error !== undefined) return unreachable(error);
     if (offline) return unreachable("offline in Tailscale");
-    const tried = await sshAttempt(places, host, remoteCommand, timeoutMs);
+    const tried = await sshAttempt(places, host, remoteCommand, timeoutMs, undefined, lookup);
     if ("error" in tried) return unreachable(tried.error);
     const { run } = tried;
     const parsed = parseRemoteStderr(run.stderr, note);
@@ -280,9 +284,10 @@ export async function runOnHosts(
   };
   try {
     const resolved = typeof targets === "function" ? await targets(remoteCommand) : targets;
+    const lookup = nameLookup(resolved.length);
     const results = await Promise.all([
       ...(here === true ? [local()] : []),
-      ...resolved.map(remote),
+      ...resolved.map((target) => remote(target, lookup)),
     ]);
     return results.filter((result) => result !== undefined);
   } finally {

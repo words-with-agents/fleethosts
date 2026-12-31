@@ -24,6 +24,7 @@ function fakeOpenSsh(extra = "") {
     `
     require("node:dns").lookup = (_, options, done) => {
       require("node:fs").appendFileSync(${JSON.stringify(calls)}, "lookup\\n");
+      require("node:fs").appendFileSync(${JSON.stringify(calls + ".helpers")}, process.pid + "\\n");
       if (process.env.TEST_LOOKUP === "slow") return setInterval(() => {}, 1000);
       if (process.env.TEST_LOOKUP === "failed") return done(new Error("not found"));
       const answers = ${JSON.stringify(addresses)};
@@ -39,7 +40,7 @@ const args = process.argv.slice(2);
 const config = args.includes("-G");
 require("node:fs").appendFileSync(${JSON.stringify(calls)}, (config ? "config" : args.at(-1)) + "\\n");
 if (config) {
-  console.log("hostname ${extra === "hostname alias" ? "alias" : "box"}\\ncheckhostip ${extra === "checkhostip yes" ? "yes" : "no"}\\ncontrolmaster false");
+  console.log("hostname ${extra === "hostname alias" ? "alias" : '" + args.at(-2) + "'}\\ncheckhostip ${extra === "checkhostip yes" ? "yes" : "no"}\\ncontrolmaster false");
   console.log(${JSON.stringify(extra)});
 } else {
   const proxy = args.find(arg => arg.startsWith("ProxyCommand="));
@@ -121,6 +122,19 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
       server.close();
     }
   }, 15_000);
+
+  it("looks up every host of a run in one helper", async () => {
+    const calls = fakeOpenSsh();
+    vi.stubEnv("TEST_LOOKUP", "single");
+    const targets = ["one", "two", "three"].map((host) => ({ host }));
+    await runOnHosts(places(), targets, ["do-work"], 10_000, { here: false });
+    expect(calls().filter((call) => call === "lookup")).toHaveLength(3);
+    const helpers = readFileSync(
+      join(process.env.PATH!.split(delimiter)[0]!, "calls.helpers"),
+      "utf8",
+    );
+    expect(new Set(helpers.trim().split("\n")).size).toBe(1);
+  });
 
   it("keeps a slow first address ahead of a fast second machine", async () => {
     const calls = fakeOpenSsh();

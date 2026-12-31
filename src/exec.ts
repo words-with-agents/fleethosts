@@ -59,6 +59,8 @@ export interface ExecOptions {
   maxOutput?: number;
   /** Characters of stderr to keep from the start as well, so the lines a command writes first survive. */
   stderrHead?: number;
+  /** @internal Called with the process before `exec` returns. */
+  onSpawn?: (child: ChildProcess) => void;
 }
 
 const DEFAULT_MAX_OUTPUT = 1024 * 1024;
@@ -186,6 +188,7 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       detached: group,
     });
     running.add(child);
+    options.onSpawn?.(child);
     const max = options.maxOutput ?? DEFAULT_MAX_OUTPUT;
     const stdout = new Tail(max);
     const stderr = new Tail(max, options.stderrHead);

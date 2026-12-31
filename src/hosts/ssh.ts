@@ -3,6 +3,7 @@ import { exec, type ExecResult } from "../exec.ts";
 import { envName, type Places } from "../places.ts";
 import { notInstalled, program } from "../program.ts";
 import { directSsh } from "./connect.ts";
+import { nameLookup } from "./lookup.ts";
 import { hostProblem, sshHostKey, sshTarget, tailnetHost } from "./names.ts";
 
 export const quote = (script: string) => `'${script.replace(/'/g, `'\\''`)}'`;
@@ -80,6 +81,7 @@ export async function sshAttempt(
   remoteCommand: string,
   timeoutMs: number,
   once?: SshOnce,
+  lookup = nameLookup(),
 ): Promise<{ run: ExecResult; warning?: string } | { error: string }> {
   const problem = hostProblem(host);
   if (problem) return { error: problem };
@@ -127,7 +129,7 @@ export async function sshAttempt(
   };
   const direct =
     !once && !process.env[variable] && process.platform !== "win32"
-      ? await directSsh(sshTarget(host).machine, args, deadline, runCommand)
+      ? await directSsh(sshTarget(host).machine, args, deadline, runCommand, lookup)
       : undefined;
   const run = direct?.run ?? (await runCommand());
   if (run.spawnError === "ENOENT") return { error: notInstalled(command, "ssh", variable) };
