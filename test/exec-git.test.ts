@@ -122,13 +122,13 @@ describe("GitError, git, and gitOut", () => {
       code: 128,
       stdout: "https://host/repo?contact=ana@host",
       stderr:
-        "trace: run_command: unset GIT_CONFIG_PARAMETERS GIT_PREFIX; false ana:sec@ret@::1 'git-upload-pack'",
+        "trace: run_command: unset GIT_CONFIG_PARAMETERS GIT_PREFIX; false ana:sec@ret@::1 'git-upload-pack'\ntrace: start_command: false 'ana:sec#ret@host.example' 'git-upload-pack'",
       timedOut: false,
       truncated: false,
     });
     expect(error.result.stdout).toBe("https://host/repo?contact=ana@host");
     expect(error.result.stderr).toBe(
-      "trace: run_command: unset GIT_CONFIG_PARAMETERS GIT_PREFIX; false ::1 'git-upload-pack'",
+      "trace: run_command: unset GIT_CONFIG_PARAMETERS GIT_PREFIX; false ::1 'git-upload-pack'\ntrace: start_command: false 'host.example' 'git-upload-pack'",
     );
     expect(error.message).not.toContain("ana:sec");
   });

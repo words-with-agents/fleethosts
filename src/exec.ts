@@ -307,8 +307,12 @@ const withoutCredentials = (text: string) =>
 
 // Git traces the decoded SSH destination without its URL scheme, even for named remotes.
 const withoutTraceCredentials = (text: string) =>
-  withoutCredentials(text).replace(/trace: run_command: .*/g, (line) =>
-    line.replace(/(\s)[^\s/?#]+@(?=[^\s/?#]+)/g, "$1"),
+  withoutCredentials(text).replace(/trace: (?:run|start)_command: .*/g, (line) =>
+    line.replace(/\s('(?:[^']|'\\'')*'|\S+)/g, (field, arg: string) => {
+      const at = arg.lastIndexOf("@");
+      if (at < 0 || arg.includes("://")) return field;
+      return (arg.startsWith("'") ? " '" : " ") + arg.slice(at + 1);
+    }),
   );
 
 export class GitError extends Error {
