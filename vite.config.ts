@@ -9,6 +9,7 @@ const config: UserConfig = defineConfig({
       exec: "src/exec.ts",
       places: "src/places.ts",
       hash: "src/hash.ts",
+      capacity: "src/capacity.ts",
     },
     unbundle: true,
     platform: "node",

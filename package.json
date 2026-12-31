@@ -39,6 +39,10 @@
       "types": "./dist/hash.d.mts",
       "default": "./dist/hash.mjs"
     },
+    "./capacity": {
+      "types": "./dist/capacity.d.mts",
+      "default": "./dist/capacity.mjs"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
