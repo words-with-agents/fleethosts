@@ -1,11 +1,39 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import * as execModule from "../src/exec.ts";
 import * as ssh from "../src/hosts/ssh.ts";
 import * as tailscale from "../src/hosts/tailscale.ts";
 import { notInFleet, resolveHosts } from "../src/index.ts";
-import { places } from "./places.ts";
+import { places, scratch } from "./places.ts";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+const taggedPeers = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({
+    id: `p${i}`,
+    host: `box-${i}`,
+    dns: `box-${i}.tailnet.ts.net`,
+    online: true,
+    tags: ["tag:build"],
+    ips: [`100.64.${i >> 8}.${i & 255}`],
+  }));
+
+const placeEveryHost = () =>
+  vi
+    .spyOn(ssh, "effectiveDestinations")
+    .mockImplementation(
+      async (_, entries) =>
+        new Map(
+          [...entries].map((name) => [
+            name,
+            { name, user: "worker", port: "22", family: undefined },
+          ]),
+        ),
+    );
 
 it.each([
   { answers: ["100.64.0.1", "fd7a::1"], covered: true },
@@ -919,8 +947,8 @@ it("uses getent for up to 8 unique Linux hostnames and switches to batched Node 
     });
     execSpy.mockImplementation(async (command, _args, options) => {
       expect(command).toBe(process.execPath);
-      const requested = JSON.parse(options?.input ?? "[]") as string[];
-      const lines = requested.map((name) => {
+      const { names } = JSON.parse(options?.input ?? "{}") as { names: string[] };
+      const lines = names.map((name) => {
         const num = Number(/^box-(\d+)\./.exec(name)?.[1] ?? 0);
         return JSON.stringify([name, [`100.64.0.${num}`]]);
       });
@@ -1124,7 +1152,7 @@ it("handles unique, duplicate-IP Set upgrade, and ambiguous multi-peer matches i
   });
 });
 
-it("reuses resolveHosts ssh -G probes in notInFleet and cuts spawn count by 30% with exact parity", async () => {
+it("reuses the tag check's ssh -G probes in notInFleet and asks about no peer the wanted hosts miss", async () => {
   vi.spyOn(tailscale, "tailnet").mockResolvedValue({
     magicDNS: false,
     peers: Array.from({ length: 4 }, (_, i) => ({
@@ -1162,19 +1190,18 @@ it("reuses resolveHosts ssh -G probes in notInFleet and cuts spawn count by 30% 
   });
   const waves: string[][] = [];
   const realEffectiveDestinations = ssh.effectiveDestinations;
-  vi.spyOn(ssh, "effectiveDestinations").mockImplementation((p, toProbe, cmd, t, b, scope) => {
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation((p, toProbe, ...rest) => {
     waves.push([...toProbe]);
-    return realEffectiveDestinations(p, toProbe, cmd, t, b, scope);
+    return realEffectiveDestinations(p, toProbe, ...rest);
   });
 
   const missing = await notInFleet(places(), entries, wanted, { remoteCommand: "true" });
 
   expect(missing).toStrictEqual(["BOX-1", "BOX-3", "BOX-5", "BOX-7", "BOX-9", "BOX-11"]);
-  // 4 online tagged peers + 12 bare wanted hosts in resolveHosts, then only the 12 existing fleet
-  // entries in notInFleet (28 total instead of 40, -30%).
-  expect(sshTargets).toHaveLength(28);
+  // The 12 bare wanted hosts, then only the 12 existing fleet entries.
+  expect(sshTargets).toHaveLength(24);
   expect(waves).toHaveLength(2);
-  expect(waves[0]).toHaveLength(16);
+  expect(waves[0]).toStrictEqual(wanted);
   expect(new Set(waves[1])).toStrictEqual(
     new Set(Array.from({ length: 12 }, (_, i) => `box-${i}`)),
   );
@@ -1245,7 +1272,7 @@ it("retries resolveHosts probes that timed out under notInFleet's per-probe budg
       const dashDash = args.indexOf("--");
       const host = dashDash >= 0 ? (args[dashDash + 1] ?? "") : "";
       probedByHost.set(host, (probedByHost.get(host) ?? 0) + 1);
-      // BOX-1 takes 600ms: exceeds resolveHosts's 500ms shared budget (timeoutMs=1000),
+      // BOX-1 takes 600ms: exceeds the tag check's 500ms for one probe (timeoutMs=1000),
       // then succeeds under notInFleet's 750ms per-probe retry budget.
       const delay = host === "BOX-1" ? 600 : 50;
       const budget = options?.timeoutMs ?? 0;
@@ -1283,4 +1310,109 @@ it("retries resolveHosts probes that timed out under notInFleet's per-probe budg
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("verifies every peer of a large tag, and gives up only on the one whose ssh -G hangs", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({ magicDNS: false, peers: taggedPeers(300) });
+    vi.spyOn(execModule, "exec").mockImplementation(async (_, args, options) => {
+      const host = args.at(-2) ?? "";
+      const timedOut = host === "100.64.0.7";
+      await new Promise((resolve) => setTimeout(resolve, timedOut ? options?.timeoutMs : 100));
+      return {
+        code: timedOut ? null : 0,
+        stdout: `hostname ${host}\nuser worker\nport 22\n`,
+        stderr: "",
+        timedOut,
+        truncated: false,
+      };
+    });
+    // One ssh per host, as on Windows: 300 of them take 2.5 s.
+    const result = withPlatform("win32", () =>
+      resolveHosts(places(), ["tag:build"], { remoteCommand: "true" }),
+    );
+    await vi.runAllTimersAsync();
+    const { targets } = await result;
+    expect(targets).toHaveLength(300);
+    expect(targets.filter(({ error }) => error).map(({ host }) => host)).toEqual(["100.64.0.7"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps looking names up while answers arrive, and stops 750 ms after the last one", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(tailscale, "tailnet").mockResolvedValue({ magicDNS: true, peers: taggedPeers(6) });
+    placeEveryHost();
+    const start = performance.now();
+    const result = resolveHosts(places(), ["tag:build"], {
+      remoteCommand: "true",
+      addresses: (name) => {
+        const i = Number(/\d+/.exec(name)?.[0]);
+        return new Promise((resolve) => {
+          if (i < 5) setTimeout(() => resolve([`100.64.0.${i}`]), 500 * (i + 1));
+        });
+      },
+    });
+    await vi.runAllTimersAsync();
+    const { targets } = await result;
+    expect(targets.map(({ host }) => host)).toEqual([
+      ...Array.from({ length: 5 }, (_, i) => `box-${i}.tailnet.ts.net`),
+      "100.64.0.5",
+    ]);
+    expect(performance.now() - start).toBe(2500 + 750);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lets the Node lookup helper finish a long list and stops it when answers stop", async () => {
+  // The helper loads this first: each answer comes 100 ms after the one before, the last one never.
+  const preload = join(scratch(), "slow-dns.cjs");
+  writeFileSync(
+    preload,
+    `require("node:dns").lookup = (name, _, done) => {
+      const i = Number(/\\d+/.exec(name)[0]);
+      setTimeout(() => i < 11 && done(null, [{ address: "100.64.0." + i }]), i < 11 ? 100 * i : 1e8);
+    };`,
+  );
+  vi.stubEnv("NODE_OPTIONS", `--require ${JSON.stringify(preload)}`);
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({ magicDNS: true, peers: taggedPeers(12) });
+  placeEveryHost();
+  const { targets } = await resolveHosts(places(), ["tag:build"], { remoteCommand: "true" });
+  expect(targets.map(({ host }) => host)).toEqual([
+    ...Array.from({ length: 11 }, (_, i) => `box-${i}.tailnet.ts.net`),
+    "100.64.0.11",
+  ]);
+});
+
+it("asks in notInFleet only about the tagged peers the wanted hosts reach", async () => {
+  vi.spyOn(tailscale, "tailnet").mockResolvedValue({ magicDNS: false, peers: taggedPeers(500) });
+  const routes: Record<string, string> = { covered: "100.64.0.9", other: "198.51.100.1" };
+  const waves: string[][] = [];
+  vi.spyOn(ssh, "effectiveDestinations").mockImplementation(async (_, entries) => {
+    waves.push([...entries]);
+    return new Map(
+      [...entries].map((entry) => [
+        entry,
+        // The peer's own address logs in as another user than the alias of peer 10.
+        {
+          name: routes[entry] ?? (entry === "root-alias" ? "100.64.0.10" : entry),
+          user: entry === "root-alias" ? "root" : "worker",
+          port: "22",
+          family: undefined,
+        },
+      ]),
+    );
+  });
+  const missing = await notInFleet(places(), ["tag:build"], ["covered", "other", "root-alias"], {
+    remoteCommand: "true",
+  });
+  expect(missing).toEqual(["other", "root-alias"]);
+  expect(waves).toEqual([
+    ["covered", "other", "root-alias"],
+    ["100.64.0.9", "100.64.0.10"],
+  ]);
 });

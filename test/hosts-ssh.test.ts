@@ -3,6 +3,7 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { effectiveDestinations } from "../src/hosts/ssh.ts";
 import { sshRun } from "../src/index.ts";
 import { places, scratch } from "./places.ts";
 
@@ -134,4 +135,41 @@ describe.skipIf(isWindows)("sshRun", () => {
     expect(result).toHaveProperty("error");
     expect(() => read()).toThrow();
   });
+});
+
+it.skipIf(isWindows)("places each of many hosts, whatever the others' ssh -G does", async () => {
+  const root = scratch("fleethosts-probes-");
+  const script = join(root, "ssh");
+  // A real ssh -G prints its answer with a final newline; one host here fails and two hang.
+  writeFileSync(
+    script,
+    `#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+[ "$3" = "$REMOTE_COMMAND" ] || exit 1
+case $2 in
+  *box-3.*) echo "hostname wrong"; exit 255 ;;
+  *box-4.* | *box-20.*) sleep 60 ;;
+  *box-5.*) echo "proxyjump hop" ;;
+esac
+printf 'hostname %s\\nuser worker\\nport 22\\n' "\${2#*@}"
+`,
+  );
+  chmodSync(script, 0o755);
+  vi.stubEnv("FLEETTEST_SSH", script);
+  const remoteCommand = "it's \\ $(x)";
+  vi.stubEnv("REMOTE_COMMAND", remoteCommand);
+  const hosts = Array.from({ length: 60 }, (_, i) => `${i % 2 ? "" : "me@"}box-${i}.ts.net`);
+  const found = await effectiveDestinations(
+    places(),
+    new Set(["-oProxyCommand=x", ...hosts]),
+    remoteCommand,
+    30_000,
+    1500,
+  );
+  const lost = /box-(3|4|5|20)\./;
+  expect(new Map([...found].map(([entry, { name }]) => [entry, name]))).toEqual(
+    new Map(
+      hosts.filter((host) => !lost.test(host)).map((host) => [host, host.replace("me@", "")]),
+    ),
+  );
 });

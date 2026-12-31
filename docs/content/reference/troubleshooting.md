@@ -9,7 +9,7 @@ Causes and fixes for failures whose messages do not state the fix.
 
 ## `could not verify an SSH route to the Tailscale peer`
 
-A `Host` block routes the peer through `ProxyCommand`, `ProxyJump` or another machine, or the 1,500 ms route budget expired.
+A `Host` block routes the peer through `ProxyCommand`, `ProxyJump` or another machine, or `ssh -G` took over 750 ms for it.
 
 Add the host as a named entry. The tag's error row disappears only when `ssh -G` shows the named entry reaches that peer directly. Through `ProxyJump`, the machine appears twice: once run and once with this error.
 
