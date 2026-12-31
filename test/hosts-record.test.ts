@@ -1,4 +1,15 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -44,6 +55,42 @@ describe("recorded hosts", () => {
     recordHosts(at, ["c"]);
     expect(recordedHosts(at)).toEqual(["c"]);
     expect(readdirSync(at.state)).toEqual(["hosts.json"]);
+  });
+
+  it("leave the file alone while the fleet is the same", () => {
+    const at = places();
+    const file = join(at.state, "hosts.json");
+    recordHosts(at, ["a", "b"]);
+    const before = lstatSync(file);
+    recordHosts(at, ["a", "b"]);
+    const after = lstatSync(file);
+    expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+    expect(readdirSync(at.state)).toEqual(["hosts.json"]);
+  });
+
+  it.each<[string, (file: string) => void]>([
+    // The same length, so only the bytes tell it apart.
+    ["damaged", (file) => writeFileSync(file, readFileSync(file, "utf8").replace("vps", "vpx"))],
+    ["cut short", (file) => writeFileSync(file, readFileSync(file).subarray(0, 20))],
+    ["private", (file) => chmodSync(file, 0o600)],
+    ["unreadable", (file) => chmodSync(file, 0o000)],
+    [
+      "a link to the same text",
+      (file) => {
+        renameSync(file, `${file}.real`);
+        symlinkSync(`${file}.real`, file);
+      },
+    ],
+  ])("replace a file that is %s, though the fleet is the same", (_, change) => {
+    const at = places();
+    const file = join(at.state, "hosts.json");
+    recordHosts(at, ["vps"]);
+    const text = readFileSync(file, "utf8");
+    const { mode } = lstatSync(file);
+    change(file);
+    recordHosts(at, ["vps"]);
+    expect(lstatSync(file).mode).toBe(mode);
+    expect(readFileSync(file, "utf8")).toBe(text);
   });
 
   it.each([

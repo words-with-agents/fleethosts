@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readlinkSync,
@@ -53,10 +54,44 @@ function tempOwner(): string {
   return owner;
 }
 
-/** Writes JSON through a temporary file, so a crash never leaves half a file. */
+/** The permissions a new file gets. */
+function newFileMode(): number {
+  // Node reads the mask by setting it to 0 for a moment, when a file another thread creates is open
+  // to everyone. Linux can just read it.
+  const umask =
+    process.platform === "linux"
+      ? Number.parseInt(
+          /^Umask:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1] ?? "",
+          8,
+        )
+      : process.umask();
+  return 0o666 & ~umask;
+}
+
+/** Whether writing `text` anew would leave `path` as it is: a plain file, its mode and its bytes. */
+function holds(path: string, text: string): boolean {
+  try {
+    const file = lstatSync(path);
+    return (
+      file.isFile() &&
+      (file.mode & 0o7777) === newFileMode() &&
+      readFileSync(path).equals(Buffer.from(text))
+    );
+  } catch {
+    // Nothing there yet, or a file this process may not read: write it.
+    return false;
+  }
+}
+
+/**
+ * Writes JSON through a temporary file, so a crash never leaves half a file. A file that already
+ * holds it stays: on ext4, a rename over a file can wait a second for a busy disk.
+ */
 export function writeJson(path: string, value: unknown): void {
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  if (holds(path, text)) return;
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${tempOwner()}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  writeFileSync(temp, text);
   renameSync(temp, path);
 }
