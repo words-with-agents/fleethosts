@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { foregroundCancellable, kill, killForegroundTree } from "./process-tree.ts";
+import { foregroundCancellable, kill, killForegroundTrees } from "./process-tree.ts";
 
 export { notInstalled, program } from "./program.ts";
 
@@ -130,18 +130,33 @@ const groups = new Set<number>();
 const FORWARDED = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 function forward(signal: NodeJS.Signals) {
   for (const pid of groups) kill(-pid, signal);
-  for (const child of foreground) if (child.pid !== undefined) killForegroundTree(child.pid);
+  killForeground([...foreground.keys()]);
   for (const name of FORWARDED) process.removeListener(name, forward);
   process.kill(process.pid, signal);
 }
 
 /** Every command running now, so a sync stopped for taking too long stops them too. */
 const running = new Set<ChildProcess>();
-/** Commands that keep the terminal: in our process group, stopped by walking what they started. */
-const foreground = new Set<ChildProcess>();
+/**
+ * Commands that keep the terminal: in our process group, stopped by walking what they started.
+ * Each has a check for whether it has to stop now, so one walk stops all that do.
+ */
+const foreground = new Map<ChildProcess, () => boolean>();
+
+function killForeground(children: readonly ChildProcess[]) {
+  for (const child of children) foreground.delete(child);
+  unlisten();
+  killForegroundTrees(children.flatMap((child) => child.pid ?? []));
+}
+
+function unlisten() {
+  if (groups.size === 0 && foreground.size === 0)
+    for (const name of FORWARDED) process.removeListener(name, forward);
+}
 
 /** Kills every command `exec` started that is still running, and what they started. */
 export function stopAll() {
+  killForeground([...foreground.keys()]);
   for (const child of running) killTree(child);
 }
 
@@ -152,7 +167,8 @@ const taskkill = (pid: number) =>
 function killTree(child: ChildProcess) {
   if (child.pid === undefined) return;
   if (groups.has(child.pid)) kill(-child.pid, "SIGKILL");
-  else if (foreground.has(child)) killForegroundTree(child.pid);
+  else if (foreground.has(child))
+    killForeground([...foreground].flatMap(([other, due]) => (due() ? [other] : [])));
   else {
     // An error only says taskkill is missing; the child is killed below either way.
     if (process.platform === "win32") taskkill(child.pid).on("error", () => {});
@@ -190,6 +206,7 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
     const stdout = new Tail(max);
     const stderr = new Tail(max, options.stderrHead);
     let timedOut = false;
+    const deadline = performance.now() + (options.timeoutMs || Number.POSITIVE_INFINITY);
     let done = false;
     let stopping: Promise<void> | undefined;
     let exited = false;
@@ -197,12 +214,14 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       if (groups.size === 0 && foreground.size === 0)
         for (const name of FORWARDED) process.on(name, forward);
       if (group) groups.add(child.pid);
-      else foreground.add(child);
+      else
+        foreground.set(child, () => {
+          if (signal?.aborted) return true;
+          // Stopped with another command, it can exit before its own timer fires.
+          timedOut ||= performance.now() >= deadline;
+          return timedOut;
+        });
     }
-    const unlisten = () => {
-      if (groups.size === 0 && foreground.size === 0)
-        for (const name of FORWARDED) process.removeListener(name, forward);
-    };
     const unwatchForeground = () => {
       if (foreground.delete(child)) unlisten();
     };
