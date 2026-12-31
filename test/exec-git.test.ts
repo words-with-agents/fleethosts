@@ -118,15 +118,19 @@ describe("GitError, git, and gitOut", () => {
   });
 
   it("removes credentials from the SSH destination in Git traces", () => {
-    const error = new GitError(["ls-remote", "ssh://ana:secret@host/repo"], {
+    const error = new GitError(["ls-remote", "demo", "https://ana@host/repo"], {
       code: 128,
-      stdout: "",
-      stderr: "trace: run_command: ssh ana:secret@host git-upload-pack",
+      stdout: "https://host/repo?contact=ana@host",
+      stderr:
+        "trace: run_command: unset GIT_CONFIG_PARAMETERS GIT_PREFIX; false ana:sec@ret@::1 'git-upload-pack'",
       timedOut: false,
       truncated: false,
     });
-    expect(error.result.stderr).toBe("trace: run_command: ssh host git-upload-pack");
-    expect(error.message).not.toContain("ana:secret");
+    expect(error.result.stdout).toBe("https://host/repo?contact=ana@host");
+    expect(error.result.stderr).toBe(
+      "trace: run_command: unset GIT_CONFIG_PARAMETERS GIT_PREFIX; false ::1 'git-upload-pack'",
+    );
+    expect(error.message).not.toContain("ana:sec");
   });
 
   it("sanitizes GIT_CONFIG, enforces noFetch env, forwards indexFile, and handles allowFail", async () => {

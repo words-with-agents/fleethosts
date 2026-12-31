@@ -302,29 +302,24 @@ const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", LC
 
 // A remote URL can carry a password or token: https://user:token@host/repo.git. Git hides it in
 // most of what it prints, but not in every message, and never in the arguments.
-const credentials = /\b([a-z][a-z\d+.-]*:\/\/)([^\s/?#]+@)([^\s/:?#@]*)/gi;
+const withoutCredentials = (text: string) =>
+  text.replace(/\b([a-z][a-z\d+.-]*:\/\/)[^\s/?#]+@/gi, "$1");
+
+// Git traces the decoded SSH destination without its URL scheme, even for named remotes.
+const withoutTraceCredentials = (text: string) =>
+  withoutCredentials(text).replace(/trace: run_command: .*/g, (line) =>
+    line.replace(/(\s)[^\s/?#]+@(?=[^\s/?#]+)/g, "$1"),
+  );
 
 export class GitError extends Error {
   readonly args: readonly string[];
   readonly result: ExecResult;
   constructor(args: readonly string[], result: ExecResult) {
-    const destinations = new Map<string, string>();
-    const safeArgs = args.map((arg) =>
-      arg.replace(credentials, (_, scheme: string, prefix: string, host: string) => {
-        if (host) destinations.set(prefix + host, host);
-        return scheme + host;
-      }),
-    );
-    // Git traces the SSH destination without its URL scheme.
-    const withoutCredentials = (text: string) => {
-      let safe = text.replace(credentials, "$1$3");
-      for (const [destination, host] of destinations) safe = safe.replaceAll(destination, host);
-      return safe;
-    };
+    const safeArgs = args.map(withoutCredentials);
     const safeResult = {
       ...result,
-      stdout: withoutCredentials(result.stdout),
-      stderr: withoutCredentials(result.stderr),
+      stdout: withoutTraceCredentials(result.stdout),
+      stderr: withoutTraceCredentials(result.stderr),
     };
     const { stdout, stderr } = safeResult;
     super(
