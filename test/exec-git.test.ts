@@ -117,6 +117,18 @@ describe("GitError, git, and gitOut", () => {
     expect(error.message).not.toContain("ss@");
   });
 
+  it("removes credentials from the SSH destination in Git traces", () => {
+    const error = new GitError(["ls-remote", "ssh://ana:secret@host/repo"], {
+      code: 128,
+      stdout: "",
+      stderr: "trace: run_command: ssh ana:secret@host git-upload-pack",
+      timedOut: false,
+      truncated: false,
+    });
+    expect(error.result.stderr).toBe("trace: run_command: ssh host git-upload-pack");
+    expect(error.message).not.toContain("ana:secret");
+  });
+
   it("sanitizes GIT_CONFIG, enforces noFetch env, forwards indexFile, and handles allowFail", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fleethosts-git-test-"));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
