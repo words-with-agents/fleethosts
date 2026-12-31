@@ -1,5 +1,6 @@
 // Reaching a host over ssh: the command line, the script it carries, and where ssh's config sends it.
-import { exec, type ExecResult } from "../exec.ts";
+import { exec, type ExecOptions, type ExecResult } from "../exec.ts";
+import { type Over, overWhen } from "../held.ts";
 import { envName, type Places } from "../places.ts";
 import { notInstalled, program } from "../program.ts";
 import { directSsh } from "./connect.ts";
@@ -73,13 +74,15 @@ export async function sshRun(
   return { run };
 }
 
-// runOnHosts can tell a remote exit 255 from a failed login by its private markers.
+// runOnHosts can tell a remote exit 255 from a failed login by its private markers. `over` reads
+// them too: one per ssh started, as a changed host key starts a second.
 export async function sshAttempt(
   places: Places,
   host: string,
   remoteCommand: string,
   timeoutMs: number,
   once?: SshOnce,
+  over?: () => Over,
 ): Promise<{ run: ExecResult; warning?: string } | { error: string }> {
   const problem = hostProblem(host);
   if (problem) return { error: problem };
@@ -116,14 +119,16 @@ export async function sshAttempt(
     if (performance.now() >= deadline)
       return { code: null, stdout: "", stderr: "", timedOut: true, truncated: false };
     // Output is read whole. stderr keeps its start too, where the host's answered line is.
-    return exec(command, [...options, ...args], {
+    const execOptions: ExecOptions = {
       // A process group lets a timeout or cancellation stop the proxy too.
       signal: options.length ? new AbortController().signal : undefined,
       timeoutMs: Math.max(1, deadline - performance.now()),
       maxOutput: 64 * 1024 * 1024,
       stderrHead: 64 * 1024,
       ...(once ? { input: once.input } : { input: "fleet\n", holdStdin: true }),
-    });
+    };
+    if (over) overWhen.set(execOptions, over());
+    return exec(command, [...options, ...args], execOptions);
   };
   const direct =
     !once && !process.env[variable] && process.platform !== "win32"

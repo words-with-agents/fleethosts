@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
+import { discardRest, LISTEN_MS, overWhen, QUIET_MS } from "./held.ts";
 import { foregroundCancellable, kill, killForegroundTree } from "./process-tree.ts";
 
 export { notInstalled, program } from "./program.ts";
@@ -193,6 +194,11 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
     let done = false;
     let stopping: Promise<void> | undefined;
     let exited = false;
+    const over = overWhen.get(options);
+    let isOver = false;
+    let leaving = false;
+    let heard = false;
+    let quiet: NodeJS.Timeout | undefined;
     if ((group || keepTerminal) && child.pid !== undefined) {
       if (groups.size === 0 && foreground.size === 0)
         for (const name of FORWARDED) process.on(name, forward);
@@ -211,6 +217,7 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       done = true;
       running.delete(child);
       clearTimeout(timer);
+      clearTimeout(quiet);
       signal?.removeEventListener("abort", abort);
       unwatchForeground();
       // Only its own entry: by now its PID may be the group of a command started since.
@@ -253,10 +260,44 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       });
       finishStopped();
     };
-    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => stdout.push(chunk));
-    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => stderr.push(chunk));
+    // The command is over, so what still holds its output open is left running.
+    const leave = () => {
+      if (done) return;
+      if (exited) {
+        discardRest(child.stdout);
+        discardRest(child.stderr);
+        finish(child.exitCode);
+      } else {
+        leaving = true;
+        killTree(child);
+      }
+    };
+    const nowOver = () => {
+      isOver = true;
+      const until = performance.now() + LISTEN_MS;
+      const listen = () => {
+        heard = false;
+        // A busy event loop runs a late timer before it reads what has arrived, so read once more.
+        quiet = setTimeout(
+          () => setImmediate(() => (heard && performance.now() < until ? listen() : leave())),
+          QUIET_MS,
+        );
+      };
+      listen();
+    };
+    const keep = (name: "stdout" | "stderr", tail: Tail) => (chunk: string) => {
+      tail.push(chunk);
+      heard = true;
+      if (typeof over === "function" && !isOver && over(name, chunk)) nowOver();
+    };
+    child.stdout?.setEncoding("utf8").on("data", keep("stdout", stdout));
+    child.stderr?.setEncoding("utf8").on("data", keep("stderr", stderr));
     const timer = options.timeoutMs
       ? setTimeout(() => {
+          if (isOver) {
+            setImmediate(leave);
+            return;
+          }
           timedOut = true;
           killTree(child);
           // The command exited, and something it started still holds its output open.
@@ -277,7 +318,8 @@ export function exec(command: string, args: readonly string[], options: ExecOpti
       // Its PID is free to name another process from here on, whatever still holds its output.
       unwatchForeground();
       if (stopping) finishStopped();
-      else if (timedOut) finish(code);
+      else if (timedOut || leaving) finish(code);
+      else if (over === "exit") nowOver();
     });
     signal?.addEventListener("abort", abort, { once: true });
     // EPIPE: the command exited without reading its input.
