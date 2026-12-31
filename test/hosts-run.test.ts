@@ -36,7 +36,7 @@ function machine(): Machine {
  * machine, which has no folder of this run, so the folder the command asks about is renamed for it;
  * `me` is this machine reached over ssh, and gets the command as it is; so does `twin`, a machine
  * of another name that shares this one's temp folder. `mac` is a `box` without `setsid`: its PATH
- * holds a shell, `sleep`, `touch`, `perl` and `base64` only. For `drops` the connection
+ * holds a shell, `sleep`, `touch`, `perl`, `cat` and `base64` only. For `drops` the connection
  * drops a second in: the remote command and what it started are killed, and ssh exits 255.
  * `asleep` and `off` never connect and `far` is a `box` that takes five seconds to: each writes the
  * seconds ssh would spend connecting, under its ConnectTimeout, to the file `waited`, and waits
@@ -49,7 +49,7 @@ function fakeSsh(m: Machine): NodeJS.ProcessEnv {
   writeFileSync(join(elsewhere, "uname"), "#!/bin/sh\necho elsewhere\n", { mode: 0o755 });
   const bare = join(m.root, "bare");
   mkdirSync(bare);
-  for (const tool of ["sh", "sleep", "touch", "perl", "base64"]) {
+  for (const tool of ["sh", "sleep", "touch", "perl", "cat", "base64"]) {
     const found = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
     if (found) symlinkSync(found, join(bare, tool));
   }
@@ -262,6 +262,76 @@ describe.skipIf(isWindows)("running a command on hosts", () => {
     }
   });
 
+  it.each(["box", "mac", "here"])(
+    "returns once the command exits and leaves its daemon running (%s)",
+    async (host) => {
+      const m = machine();
+      vi.stubEnv("FLEETTEST_SSH", fakeSsh(m).FLEETTEST_SSH);
+      const [go, alive] = [join(m.home, "go"), join(m.home, "alive")];
+      // The daemon writes to the output it was given only once the run is over.
+      const daemon = `while [ ! -e ${go} ]; do sleep 0.1; done; echo log && echo log >&2 && touch ${alive}`;
+      const here = host === "here";
+      const started = performance.now();
+      try {
+        const [result] = await runOnHosts(
+          places(),
+          here ? [] : [{ host }],
+          ["sh", "-c", `(${daemon}) & printf "restarted 😀"; printf warned >&2; exit 3`],
+          30_000,
+          { here },
+        );
+        expect(performance.now() - started).toBeLessThan(20_000);
+        expect(result).toEqual({
+          host: here ? hostname() : host,
+          reachable: true,
+          exitCode: 3,
+          stdout: "restarted 😀",
+          stderr: "warned",
+        });
+        writeFileSync(go, "");
+        await vi.waitFor(() => expect(existsSync(alive)).toBe(true), 10_000);
+      } finally {
+        writeFileSync(go, "");
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("waits for output still on its way after the exit code, however long the link is silent", async () => {
+    const m = machine();
+    const script = join(m.root, "stalling-ssh.mjs");
+    // Both streams stay open, the last lines come in two pieces, and stdout stalls past the quiet
+    // second after the exit line.
+    writeFileSync(
+      script,
+      `import { writeSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+const script = Buffer.from(/e=([A-Za-z0-9+/=]*);/.exec(process.argv.at(-1))[1], "base64").toString();
+const note = /fleet-run: [0-9a-f]+/.exec(script)[0];
+const pieces = [
+  [2, note + " answered\\n"], [1, "first "], [2, "warned" + note + " exit 1"], [2, "2\\n"],
+  [0, 1500], [1, "last" + note.slice(0, 15)], [1, note.slice(15) + " end"], [1, " late"],
+];
+for (const [to, what] of pieces) {
+  if (to) writeSync(to, what);
+  await sleep(to ? 50 : what);
+}
+setInterval(() => {}, 1000);`,
+    );
+    vi.stubEnv("FLEETTEST_SSH", script);
+    const started = performance.now();
+    try {
+      expect(
+        await runOnHosts(places(), [{ host: "box" }], ["true"], 30_000, { here: false }),
+      ).toEqual([
+        { host: "box", reachable: true, exitCode: 12, stdout: "first last late", stderr: "warned" },
+      ]);
+      expect(performance.now() - started).toBeLessThan(20_000);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps the exit code when something the command left running writes stderr after it", async () => {
     const m = machine();
     vi.stubEnv("FLEETTEST_SSH", fakeSsh(m).FLEETTEST_SSH);
@@ -269,7 +339,7 @@ describe.skipIf(isWindows)("running a command on hosts", () => {
       const results = await runOnHosts(
         places(),
         [{ host: "box" }],
-        ["sh", "-c", "(sleep 1; echo late >&2) & printf partial >&2; echo done; exit 4"],
+        ["sh", "-c", "(sleep 0.2; echo late >&2) & printf partial >&2; echo done; exit 4"],
         10_000,
         { here: false },
       );
@@ -289,7 +359,7 @@ describe.skipIf(isWindows)("running a command on hosts", () => {
       const results = await runOnHosts(
         places(),
         [{ host: "box" }],
-        ["sh", "-c", `(sleep 1; echo "${forged}" >&2; echo late >&2) & echo done; exit 4`],
+        ["sh", "-c", `(sleep 0.2; echo "${forged}" >&2; echo late >&2) & echo done; exit 4`],
         10_000,
         { here: false },
       );

@@ -19,15 +19,15 @@ A timeout or cancel always stops the command. Whether its children stop depends 
 
 ## Process groups here
 
-On macOS and Linux, `exec` starts a process group with a `signal`, job signal, or `shell: true`. Stopping sends `SIGKILL` to the group. `runOnHosts` also isolates its local command.
+On macOS and Linux, `exec` starts a process group with a `signal`, job signal, or `shell: true`. Stopping sends `SIGKILL` to the group. `runOnHosts` does this here too.
 
-Plain `exec` stays in your group so `ssh` and `git` can prompt. Its timeout kills only the direct child; descendants survive.
+Plain `exec` stays in your group so `ssh` and `git` can prompt; descendants survive its timeout.
 
 With `keepTerminal: true`, the command keeps your group and terminal. Stopping walks the process table, sends `SIGSTOP`, then `SIGKILL`. On Linux this needs `/proc` for this PID namespace; otherwise it gets its own group and loses the terminal.
 
 ## Ctrl-C and `stopAll`
 
-While a grouped or `keepTerminal` command runs, fleethosts catches `SIGINT`, `SIGTERM` and `SIGHUP`. Groups get the same signal; `keepTerminal` trees are frozen and killed. It then removes its listeners and re-signals itself. Plain `exec` gets no forwarding.
+While a grouped or `keepTerminal` command runs, fleethosts catches `SIGINT`, `SIGTERM` and `SIGHUP`. Groups get the same signal; `keepTerminal` trees are frozen and killed. It then re-signals itself.
 
 `stopAll()` follows the same table:
 
@@ -39,7 +39,11 @@ process.on("exit", stopAll);
 
 ## Over `ssh`
 
-`runOnHosts` isolates remote commands with `setsid`, or `perl` when absent (on macOS). The script watches stdin; when the connection drops, which `timeoutMs` causes too, it sends `SIGTERM`, then `SIGKILL` after two seconds. Commands trapping `SIGTERM` still stop. Without `setsid` or `perl`, only the command stops and children survive.
+`runOnHosts` isolates remote commands with `setsid`, or `perl` when absent (on macOS). When the connection drops, which `timeoutMs` causes too, it sends `SIGTERM`, then `SIGKILL` after two seconds. Without `setsid` or `perl`, only the command stops and children survive.
+
+## Daemons left running
+
+Once its command exits, `runOnHosts` waits for the output to close, a silent second, or five seconds. A daemon holding that output keeps running.
 
 ## Related
 

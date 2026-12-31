@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { exec, type ExecResult } from "../exec.ts";
+import { exec, type ExecOptions, type ExecResult } from "../exec.ts";
+import { overWhen } from "../held.ts";
 import type { Places } from "../places.ts";
 import type { FleetTarget } from "./resolve.ts";
 import { quote, shCommand, sshAttempt } from "./ssh.ts";
@@ -17,6 +18,30 @@ import { quote, shCommand, sshAttempt } from "./ssh.ts";
  */
 const stoppable = (words: string) =>
   `{ exec 3<&0; g=-; if command -v setsid >/dev/null 2>&1; then setsid sh -c ${quote(words)} </dev/null 3<&- & elif command -v perl >/dev/null 2>&1; then perl -e 'setpgrp(0, 0); exec @ARGV' sh -c ${quote(words)} </dev/null 3<&- & else g=; ${words} </dev/null 3<&- & fi; p=$!; { read -r _ && { while read -r _; do :; done; { sleep 2; kill -s KILL -- $g$p; } & kill -s TERM -- $g$p; }; } <&3 >/dev/null 2>&1 & w=$!; exec 3<&-; wait $p; s=$?; kill $w 2>/dev/null; exit $s; }`;
+
+/**
+ * Passes a stream on until ssh is gone, and then throws it away. ssh does not wait for what the
+ * command left running, and a daemon that writes to a closed pipe is killed.
+ */
+const relay = `(trap '' PIPE; cat || exec cat >/dev/null)`;
+
+/** Runs `script` with its stdout and its stderr each through a `relay`. */
+const relayed = (script: string) =>
+  `{ { { ${script}; } 2>&1 >&4 4>&- | ${relay} >&2 2>/dev/null 4>&-; } 4>&1 | ${relay} 2>/dev/null; }`;
+
+/** Whether `line` is in a stream read in pieces, one of which may end in the middle of it. */
+const finder = (line: RegExp) => {
+  let found = false;
+  let end = "";
+  return (chunk = "") => {
+    if (found) return true;
+    const text = end + chunk;
+    found = line.test(text);
+    // Longer than any line of the run's own.
+    end = text.slice(-100);
+    return found;
+  };
+};
 
 const isLineStart = (text: string, index: number): boolean => {
   if (index === 0) return true;
@@ -171,8 +196,10 @@ export interface RunResult {
  * and the folder made for this run, which only this user here can own, is left out. A host that is
  * offline, does not answer or cannot be tried is unreachable, with no exit code; a command still
  * running after `timeoutMs` has none either. Here it is stopped then, with what it started; over
- * ssh see `stoppable`. A command that exited keeps its code, even when something it left running
- * held its output open until then. With `here` "leave out" the command runs on no host that is this
+ * ssh see `stoppable`. A command that exited is not waited for any longer when something it left
+ * running, such as a daemon, holds its output open: the result comes once that output has been
+ * silent for a second, or after five seconds, with what was written until then, and what it left
+ * keeps running. With `here` "leave out" the command runs on no host that is this
  * machine, here or over ssh. Pass a resolver to verify routes with the exact command SSH will run.
  */
 export async function runOnHosts(
@@ -199,13 +226,15 @@ export async function runOnHosts(
   });
   const local = async (): Promise<RunResult> => {
     const [command, ...args] = argv;
-    const run = await exec(command, args, {
+    const options: ExecOptions = {
       cwd: homedir(),
       timeoutMs,
       maxOutput: 64 * 1024 * 1024,
       // A signal gives the command a process group of its own, so the deadline stops what it started too.
       signal: new AbortController().signal,
-    });
+    };
+    overWhen.set(options, "exit");
+    const run = await exec(command, args, options);
     // As sh says it, for a command it can't find or start.
     if (run.spawnError !== undefined)
       return {
@@ -227,11 +256,19 @@ export async function runOnHosts(
     own === undefined
       ? ""
       : `if [ -O ${quote(own)} ] && [ "$(uname -n)" = ${quote(hostname())} ]; then echo "${note} self" >&2; exit 0; fi; `;
+  const end = `${note} end`;
   // The command's own exit status goes to stderr too, since ssh exits 255 when the connection drops.
+  // stdout gets a last word of its own: ssh carries the two apart, so one says nothing of the other.
   const remoteCommand = shCommand(
     places,
-    `echo "${note} answered" >&2; ${self}(${stoppable(words)}); s=$?; echo "${note} exit $s" >&2; exit $s`,
+    `echo "${note} answered" >&2; ${self}${relayed(`(${stoppable(words)}); echo "${note} exit $?" >&2; printf %s "${end}"`)}`,
   );
+  const over = () => {
+    const exited = finder(new RegExp(`${note} exit \\d+\\r?\\n`));
+    const ended = finder(new RegExp(end));
+    return (stream: "stdout" | "stderr", chunk: string) =>
+      stream === "stdout" ? ended(chunk) && exited() : exited(chunk) && ended();
+  };
   const remote = async ({ host, offline, error }: FleetTarget): Promise<RunResult | undefined> => {
     const unreachable = (why: string): RunResult => ({
       host,
@@ -242,9 +279,12 @@ export async function runOnHosts(
     });
     if (error !== undefined) return unreachable(error);
     if (offline) return unreachable("offline in Tailscale");
-    const tried = await sshAttempt(places, host, remoteCommand, timeoutMs);
+    const tried = await sshAttempt(places, host, remoteCommand, timeoutMs, undefined, over);
     if ("error" in tried) return unreachable(tried.error);
     const { run } = tried;
+    const endAt = run.stdout.lastIndexOf(end);
+    const stdout =
+      endAt === -1 ? run.stdout : run.stdout.slice(0, endAt) + run.stdout.slice(endAt + end.length);
     const parsed = parseRemoteStderr(run.stderr, note);
     if (parsed.self) return undefined;
     const { answered, exitCode, stderr } = parsed;
@@ -263,7 +303,7 @@ export async function runOnHosts(
         host,
         reachable: true,
         exitCode,
-        stdout: run.stdout,
+        stdout,
         stderr,
         ...cut(run),
       };
@@ -273,7 +313,7 @@ export async function runOnHosts(
       error: run.timedOut
         ? `timed out after ${after}, so the command was told to stop`
         : "the connection dropped before the command finished",
-      stdout: run.stdout,
+      stdout,
       stderr,
       ...cut(run),
     };
