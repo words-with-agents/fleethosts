@@ -7,6 +7,10 @@ import { hostProblem, sshHostKey, sshTarget, tailnetHost } from "./names.ts";
 
 export const quote = (script: string) => `'${script.replace(/'/g, `'\\''`)}'`;
 
+// ConnectTimeout ends at the server's banner. Past it, a link that goes silent without closing would
+// hold the caller, and every other host's result, for the whole command budget.
+const aliveOptions = ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"];
+
 const sshOptions = (timeoutMs: number) => [
   // What a host prints is read whole, and it is mostly text, which a slow link carries faster compressed.
   "-o",
@@ -16,6 +20,7 @@ const sshOptions = (timeoutMs: number) => [
   "-o",
   // A host that is off would otherwise hold a long command budget before it reads as unreachable.
   `ConnectTimeout=${Math.ceil(Math.min(timeoutMs, 10_000) / 1000)}`,
+  ...aliveOptions,
 ];
 
 function sshDestination(entry: string): string[] {
@@ -95,6 +100,7 @@ export async function sshAttempt(
           "StdinNull=no",
           "-o",
           `ConnectTimeout=${Math.ceil(once.connectTimeoutMs / 1000)}`,
+          ...aliveOptions,
           "-o",
           "ForwardAgent=no",
           "-o",

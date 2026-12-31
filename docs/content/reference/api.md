@@ -109,7 +109,7 @@ function runOnHosts(
 ): Promise<RunResult[]>
 ```
 
-Runs `argv` in parallel. `timeoutMs` (default `30_000`) covers connection and command. SSH gets up to 10 s to connect. A throwing resolver rejects. See [Run a command](/guide/hosts#run-a-command) and [Timeouts and cancels](/concepts/stopping).
+Runs `argv` in parallel. `timeoutMs` (default `30_000`) covers connection and command. SSH gets up to 10 s to connect, and a host that then goes silent is given up after 15 to 20 s. A throwing resolver rejects. See [Run a command](/guide/hosts#run-a-command) and [Timeouts and cancels](/concepts/stopping).
 
 | `here` | Runs here | Targets matching this machine |
 | --- | --- | --- |

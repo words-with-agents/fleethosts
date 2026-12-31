@@ -19,7 +19,7 @@ Add this block to `AGENTS.md` so agents know the fleet path, failure shape, and 
 
 ## Test without a host
 
-Point `MYTOOL_SSH` at a fake script; fleethosts passes `-o Compression=yes -o BatchMode=yes -o ConnectTimeout=<n> -- <host> <cmd>`.
+Point `MYTOOL_SSH` at a fake script; fleethosts passes `-o Compression=yes -o BatchMode=yes -o ConnectTimeout=<n> -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -- <host> <cmd>`.
 
 ```js [test/fake-ssh.mjs]
 import { spawnSync } from "node:child_process";
