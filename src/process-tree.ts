@@ -1,4 +1,4 @@
-// Stopping a command that shares our process group, with everything it started, by walking the
+// Stopping commands that share our process group, with everything they started, by walking the
 // process table instead of signaling a group.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
@@ -92,12 +92,13 @@ function processTable(): [pid: number, parent: number][] | undefined {
 }
 
 /**
- * Freezes the tree under `root` before killing it, so nothing it starts meanwhile escapes, without
- * signaling the caller's group. Only for a command started where `foregroundCancellable()` holds.
+ * Freezes the trees under `roots` before killing them, so nothing they start meanwhile escapes,
+ * without signaling the caller's group. Reading the process table blocks for tens of milliseconds,
+ * so all the roots share each read. Only for commands started where `foregroundCancellable()` holds.
  */
-export function killForegroundTree(root: number) {
-  const stopped = new Set([root]);
-  kill(root, "SIGSTOP");
+export function killForegroundTrees(roots: readonly number[]) {
+  const stopped = new Set(roots);
+  for (const root of roots) kill(root, "SIGSTOP");
   try {
     for (let previous = 0; previous < stopped.size;) {
       previous = stopped.size;
