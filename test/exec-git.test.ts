@@ -117,6 +117,30 @@ describe("GitError, git, and gitOut", () => {
     expect(error.message).not.toContain("ss@");
   });
 
+  it.each([
+    ["HTTPS://Ana:hunter2-example@host/repo", "HTTPS://host/repo"],
+    ["https://ana%40corp:hunter2%3Aexample@host/repo", "https://host/repo"],
+    ["https://ana@corp:hunter2:example@host/repo", "https://host/repo"],
+    ["'https://ana:hunter2@a/x','ssh://bo:hunter2@b/y'", "'https://a/x','ssh://b/y'"],
+    ["1https://ana:hunter2@host _https://ana@host", "1https://host _https://host"],
+  ])("removes the userinfo in %s", (stderr, scrubbed) => {
+    const failed = { code: 128, stdout: "", stderr, timedOut: false, truncated: false };
+    expect(new GitError(["fetch"], failed).result.stderr).toBe(scrubbed);
+  });
+
+  it.each(["a.", "ab-", "a://", "://a"])(
+    "handles a very long line of %s without a pause",
+    (unit) => {
+      const stderr = unit.repeat(100_000 / unit.length);
+      const failed = { code: 128, stdout: "", stderr, timedOut: false, truncated: false };
+      const started = performance.now();
+      const error = new GitError(["fetch"], failed);
+      // Linear work takes about a millisecond; quadratic work takes several seconds.
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(error.result.stderr).toBe(stderr);
+    },
+  );
+
   it("removes credentials from the SSH destination in Git traces", () => {
     const error = new GitError(["ls-remote", "demo", "https://ana@host/repo"], {
       code: 128,

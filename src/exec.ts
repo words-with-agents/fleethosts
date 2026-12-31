@@ -302,8 +302,8 @@ const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", LC
 
 // A remote URL can carry a password or token: https://user:token@host/repo.git. Git hides it in
 // most of what it prints, but not in every message, and never in the arguments.
-const withoutCredentials = (text: string) =>
-  text.replace(/\b([a-z][a-z\d+.-]*:\/\/)[^\s/?#]+@/gi, "$1");
+// Starts at the `://`: matching the scheme too takes quadratic time on a long line without spaces.
+const withoutCredentials = (text: string) => text.replace(/:\/\/[^\s/?#]+@/g, "://");
 
 // Git traces the decoded SSH destination without its URL scheme, even for named remotes.
 const withoutTraceCredentials = (text: string) =>
