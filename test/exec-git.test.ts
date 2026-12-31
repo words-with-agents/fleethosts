@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import { GitError, git, gitOut, notInstalled, program } from "../src/exec.ts";
 
@@ -72,6 +73,33 @@ describe("GitError, git, and gitOut", () => {
       truncated: false,
     });
     expect(fromStdout.message).toBe("git rev-parse HEAD failed: stdout detail");
+  });
+
+  it("keeps the credentials of a URL out of a failed fetch's error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fleethosts-git-test-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    await git(["init", "-q"], { cwd: dir });
+
+    // Port 1 refuses the connection, so nothing leaves the machine.
+    const error = await git(["fetch", "https://ana:hunter2-example@127.0.0.1:1/repo.git"], {
+      cwd: dir,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(GitError);
+    expect((error as GitError).message).toContain("git fetch https://127.0.0.1:1/repo.git failed");
+    // An uncaught error prints its properties too.
+    expect(inspect(error, { depth: null })).not.toMatch(/hunter2-example|ana[:@]/);
+
+    const printed = new GitError(["ls-remote", "ssh://ana:hunter2-example@host.example/repo"], {
+      code: 128,
+      stdout: "",
+      stderr: "fatal: unable to access 'https://token-example@host.example/repo.git/'\n",
+      timedOut: false,
+      truncated: false,
+    });
+    expect(printed.message).toBe(
+      "git ls-remote ssh://host.example/repo failed: fatal: unable to access 'https://host.example/repo.git/'",
+    );
   });
 
   it("sanitizes GIT_CONFIG, enforces noFetch env, forwards indexFile, and handles allowFail", async () => {
