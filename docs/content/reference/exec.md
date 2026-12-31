@@ -97,7 +97,7 @@ class GitError extends Error {
 }
 ```
 
-Message reports missing `git`, timeout, or command output.
+Message reports missing `git`, timeout, or command output. `message`, `args` and `result` hold URLs without their user and password: `https://user:token@host/repo.git` reads `https://host/repo.git`.
 
 ## `program` and `notInstalled`
 

@@ -300,19 +300,41 @@ const GIT_SLOW = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"]
 
 const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", LC_ALL: "C" };
 
+// A remote URL can carry a password or token: https://user:token@host/repo.git. Git hides it in
+// most of what it prints, but not in every message, and never in the arguments.
+const withoutCredentials = (text: string) =>
+  text.replace(/\b([a-z][a-z\d+.-]*:\/\/)[^\s/?#]+@/gi, "$1");
+
+// Git traces the decoded SSH destination without its URL scheme, even for named remotes.
+const withoutTraceCredentials = (text: string) =>
+  withoutCredentials(text).replace(/trace: (?:run|start)_command: .*/g, (line) =>
+    line.replace(/\s('(?:[^']|'\\'')*'|\S+)/g, (field, arg: string) => {
+      const at = arg.lastIndexOf("@");
+      if (at < 0 || arg.includes("://")) return field;
+      return (arg.startsWith("'") ? " '" : " ") + arg.slice(at + 1);
+    }),
+  );
+
 export class GitError extends Error {
   readonly args: readonly string[];
   readonly result: ExecResult;
   constructor(args: readonly string[], result: ExecResult) {
+    const safeArgs = args.map(withoutCredentials);
+    const safeResult = {
+      ...result,
+      stdout: withoutTraceCredentials(result.stdout),
+      stderr: withoutTraceCredentials(result.stderr),
+    };
+    const { stdout, stderr } = safeResult;
     super(
       result.spawnError === "ENOENT"
         ? "git is not installed, or not on PATH; install git to fetch this source"
         : result.timedOut
-          ? `git ${args.join(" ")} did not finish in time, so it was stopped${result.stderr.trim() ? `: ${result.stderr.trim()}` : ""}`
-          : `git ${args.join(" ")} failed: ${(result.stderr || result.stdout).trim()}`,
+          ? `git ${safeArgs.join(" ")} did not finish in time, so it was stopped${stderr.trim() ? `: ${stderr.trim()}` : ""}`
+          : `git ${safeArgs.join(" ")} failed: ${(stderr || stdout).trim()}`,
     );
-    this.args = args;
-    this.result = result;
+    this.args = safeArgs;
+    this.result = safeResult;
   }
 }
 
