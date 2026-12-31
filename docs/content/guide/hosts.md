@@ -76,7 +76,7 @@ Read `exitCode` only when it is present. Otherwise `error` says why; see every o
 
 ## Record the fleet
 
-`recordHosts(places, entries)` creates `places.state` if missing and atomically replaces `<state>/hosts.json`. `recordedHosts(places)` reads the entries back so a second program with the same `state` and `config` folders can reuse them.
+`recordHosts(places, entries)` creates `places.state` if missing and atomically replaces `<state>/hosts.json`, unless it already holds those entries. `recordedHosts(places)` reads the entries back so a second program with the same `state` and `config` folders can reuse them.
 
 ```ts [record.ts]
 import { recordedHosts, recordHosts, standardPlaces } from "fleethosts";

@@ -24,7 +24,10 @@ export function recordedHosts(places: Places): string[] | undefined {
   return hosts.every((host): host is string => typeof host === "string") ? [...hosts] : undefined;
 }
 
-/** Keeps `entries`, a fleet's hosts and tags, in `<places.state>/hosts.json`, replacing it whole. */
+/**
+ * Keeps `entries`, a fleet's hosts and tags, in `<places.state>/hosts.json`, replacing it whole. A
+ * file that already holds them is left alone.
+ */
 export function recordHosts(places: Places, entries: readonly string[]): void {
   writeJson(placePaths(places).hosts(), {
     version: 1,

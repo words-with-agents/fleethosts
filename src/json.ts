@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readlinkSync,
@@ -53,10 +54,25 @@ function tempOwner(): string {
   return owner;
 }
 
-/** Writes JSON through a temporary file, so a crash never leaves half a file. */
+/** Whether `path` is a plain file, not a link to one, with exactly `text` in it. */
+function holds(path: string, text: string): boolean {
+  try {
+    return lstatSync(path).isFile() && readFileSync(path).equals(Buffer.from(text));
+  } catch {
+    // Nothing there yet, or a file this process may not read: write it.
+    return false;
+  }
+}
+
+/**
+ * Writes JSON through a temporary file, so a crash never leaves half a file. A file that already
+ * holds it stays: on ext4, a rename over a file can wait a second for a busy disk.
+ */
 export function writeJson(path: string, value: unknown): void {
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  if (holds(path, text)) return;
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${tempOwner()}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`);
+  writeFileSync(temp, text);
   renameSync(temp, path);
 }
