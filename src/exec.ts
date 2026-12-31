@@ -303,7 +303,7 @@ const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", LC
 // A remote URL can carry a password or token: https://user:token@host/repo.git. Git hides it in
 // most of what it prints, but not in every message, and never in the arguments.
 const withoutCredentials = (text: string) =>
-  text.replace(/\b([a-z][a-z\d+.-]*:\/\/)[^\s/@]+@/gi, "$1");
+  text.replace(/\b([a-z][a-z\d+.-]*:\/\/)[^\s/?#]*@/gi, "$1");
 
 export class GitError extends Error {
   readonly args: readonly string[];

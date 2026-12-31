@@ -102,6 +102,21 @@ describe("GitError, git, and gitOut", () => {
     );
   });
 
+  it("removes all userinfo while preserving @ in paths, queries and fragments", () => {
+    const url = "https://user:p@ss@host/repo@ref";
+    const error = new GitError(["fetch", url], {
+      code: 128,
+      stdout: `${url} https://host?contact=a@b`,
+      stderr: `${url} https://host#tag@ref`,
+      timedOut: false,
+      truncated: false,
+    });
+    expect(error.args).toEqual(["fetch", "https://host/repo@ref"]);
+    expect(error.result.stdout).toBe("https://host/repo@ref https://host?contact=a@b");
+    expect(error.result.stderr).toBe("https://host/repo@ref https://host#tag@ref");
+    expect(error.message).not.toContain("ss@");
+  });
+
   it("sanitizes GIT_CONFIG, enforces noFetch env, forwards indexFile, and handles allowFail", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fleethosts-git-test-"));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
