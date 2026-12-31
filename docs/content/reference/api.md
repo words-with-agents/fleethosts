@@ -45,7 +45,7 @@ Resolve entries to targets; see [Targets](/concepts/targets).
 | `remoteCommand` | `string` | required | Exact command for `ssh -G` |
 | `cached` | `Readonly<Record<string, CachedPeer>>` | `{}` | Prior peers by stable `cacheKey` with `endpoint` (`destinations` checked for named hosts) |
 | `addresses` | `(name: string) => Promise<string[]>` | OS resolver | Custom DNS lookup |
-| `timeoutMs` | `number` | `30_000` | Caps route-check budget |
+| `timeoutMs` | `number` | `30_000` | Caps each route probe at `min(750, timeoutMs / 2)` ms |
 | `retryRoutes` | `boolean` | `false` | Adds `initRetryRoute` to peer targets |
 | `dryRun` | `boolean` | `false` | Skips tag `refreshPeer` (`taggedHost`); cached named hosts reaching one peer still get `refreshPeer` |
 | `coveredByTags` | `Set<string>` | none | Filled with bare named hosts covered by a tag (same user and port) |

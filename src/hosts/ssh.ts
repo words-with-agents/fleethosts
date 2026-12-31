@@ -134,6 +134,21 @@ export async function sshAttempt(
   return direct ?? { run };
 }
 
+/** Where `ssh -G` printed that a host goes, or undefined through a proxy or to no tailnet host. */
+function parseDestination(stdout: string) {
+  if (/^proxy(?:command|jump) (?!none\r?$)/im.test(stdout)) return undefined;
+  const name = /^hostname (\S+)\r?$/m.exec(stdout)?.[1];
+  if (!name || !tailnetHost(name.replace(/\.$/, ""))) return undefined;
+  return {
+    name,
+    user: /^user (\S+)\r?$/m.exec(stdout)?.[1],
+    port: /^port (\d+)\r?$/m.exec(stdout)?.[1],
+    family: /^addressfamily (inet6?)\r?$/m.exec(stdout)?.[1],
+  };
+}
+
+export type EffectiveDestination = NonNullable<ReturnType<typeof parseDestination>>;
+
 /**
  * Where `ssh -G` says `entry` goes once ssh's config is applied, or undefined when it goes through
  * a proxy, names no tailnet host, or ssh does not say within `budget`.
@@ -155,43 +170,82 @@ async function effectiveDestination(
     },
   );
   if (run.code !== 0 || run.timedOut || run.truncated) return undefined;
-  if (/^proxy(?:command|jump) (?!none\r?$)/im.test(run.stdout)) return undefined;
-  const name = /^hostname (\S+)\r?$/m.exec(run.stdout)?.[1];
-  if (!name || !tailnetHost(name.replace(/\.$/, ""))) return undefined;
-  return {
-    name,
-    user: /^user (\S+)\r?$/m.exec(run.stdout)?.[1],
-    port: /^port (\d+)\r?$/m.exec(run.stdout)?.[1],
-    family: /^addressfamily (inet6?)\r?$/m.exec(run.stdout)?.[1],
-  };
+  return parseDestination(run.stdout);
 }
 
-export type EffectiveDestination = NonNullable<Awaited<ReturnType<typeof effectiveDestination>>>;
+/**
+ * Asks `ssh -G` about `entries` from one sh, which starts it several times faster than Node does.
+ * Returns the output for each entry ssh finished with, in order, undefined where it failed: fewer
+ * than `entries` when one of them used up `budget`.
+ */
+async function probeInShell(
+  places: Places,
+  entries: readonly string[],
+  remoteCommand: string,
+  timeoutMs: number,
+  budget: number,
+) {
+  const { command, prefix } = sshProgram(places);
+  const probe = [command, ...prefix, "-G", ...sshOptions(timeoutMs)].map(quote).join(" ");
+  const script = [
+    // A NUL ends each answer, since no line ssh prints can hold one.
+    `command=$1; probe() { ${probe} "$@" "$command"; printf '\\n%s\\0' "$?"; }`,
+    ...entries.map((entry) => `probe ${sshDestination(entry).map(quote).join(" ")}`),
+  ].join("\n");
+  const run = await exec("sh", ["-c", script, "sh", remoteCommand], {
+    timeoutMs: budget,
+    // A process group, so the deadline stops the ssh that hangs and not only its sh.
+    signal: new AbortController().signal,
+    // A cut answer would shift the ones after it to the wrong entry.
+    maxOutput: Number.POSITIVE_INFINITY,
+  });
+  return run.stdout
+    .split("\0")
+    .slice(0, -1)
+    .map((answer) => (answer.endsWith("\n0") ? answer : undefined));
+}
 
-/** `effectiveDestination` for each of `entries`, twelve `ssh -G` at a time; an entry ssh can't place is left out. */
+/** The most entries one sh asks about, so the last ones left are still shared between workers. */
+const SHELL_PROBES = 16;
+
+/**
+ * `effectiveDestination` for each of `entries`, twelve `ssh -G` at a time; an entry ssh can't place
+ * is left out. Each entry has all of `budget`: one that hangs takes no time from the rest.
+ */
 export async function effectiveDestinations(
   places: Places,
   entries: ReadonlySet<string>,
   remoteCommand: string,
   timeoutMs: number,
   budget: number,
-  scope: "shared" | "per-probe" = "shared",
 ) {
-  const deadline = performance.now() + budget;
-  const pending = entries.values();
   const found = new Map<string, EffectiveDestination>();
+  const usable = [...entries].filter((entry) => !hostProblem(entry));
+  if (budget <= 0) return found;
+  const workers = Math.min(12, usable.length);
+  // Windows has no sh, and for a few entries starting one saves nothing.
+  const size =
+    process.platform === "win32"
+      ? 1
+      : Math.min(SHELL_PROBES, Math.max(1, Math.floor(usable.length / 12)));
   await Promise.all(
-    Array.from({ length: Math.min(12, entries.size) }, async () => {
-      for (const entry of pending) {
-        const remaining = scope === "per-probe" ? budget : deadline - performance.now();
-        if (remaining <= 0) break;
-        const target = await effectiveDestination(
-          places,
-          entry,
-          remoteCommand,
-          timeoutMs,
-          remaining,
-        );
+    Array.from({ length: workers }, async () => {
+      while (usable.length) {
+        let batch = usable.splice(0, size);
+        while (batch.length > 1) {
+          const answers = await probeInShell(places, batch, remoteCommand, timeoutMs, budget);
+          for (const [index, answer] of answers.entries()) {
+            const entry = batch[index];
+            const target = answer && parseDestination(answer);
+            if (entry && target) found.set(entry, target);
+          }
+          // The sh was stopped at the entry after its last answer. That one only had all of
+          // `budget` when it came first, so otherwise it is asked again.
+          batch = batch.slice(answers.length || 1);
+        }
+        const [entry] = batch;
+        if (!entry) continue;
+        const target = await effectiveDestination(places, entry, remoteCommand, timeoutMs, budget);
         if (target) found.set(entry, target);
       }
     }),

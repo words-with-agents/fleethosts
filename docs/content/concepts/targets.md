@@ -39,7 +39,7 @@ Routes pass only when every resolved IP belongs to that peer. `ProxyCommand`, `P
 Unless `here` is `false`, `runOnHosts` creates `<tmpdir>/<program>-run-XXXXXX` and removes it after. Each host checks `[ -O <folder> ]` and `uname -n` against `hostname()`; matches are left out.
 
 - **Tailscale:** asked once: up to 10 s for tags, or `min(1500, timeoutMs)` ms when only `cached` hosts need it.
-- **Route check:** `min(1500, timeoutMs)` ms total. Primary `ssh -G` probes and MagicDNS lookups run in parallel for up to half the budget. Fallback probes get up to half the budget. All probes and DNS lookups share the same deadline.
+- **Route check:** no total limit, so it grows with the tag. Each `ssh -G` probe gets up to half of `min(1500, timeoutMs)` ms, twelve at a time. Name lookups stop once none has answered for that long, or sooner after a stall.
 
 ## Related
 
