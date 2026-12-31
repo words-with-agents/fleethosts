@@ -61,6 +61,8 @@ if (config) {
       console.error(note + " answered\\ncommand error\\n" + note + " exit 255");
     } else if (mode === "old-silent" && host === "127.0.0.1") {
       setInterval(() => {}, 1000);
+    } else if (mode === "cut") {
+      diagnostic("Connection to UNKNOWN port 65535 timed out\\r\\n");
     } else if (mode === "unknown") {
       diagnostic("Different key warning\\r\\nHost key verification failed.\\r\\n");
     } else if (mode === "all" || (mode.startsWith("old") && host === "127.0.0.2")) {
@@ -215,6 +217,16 @@ describe.skipIf(process.platform === "win32")("direct ssh", () => {
       );
     },
   );
+
+  it("names the host when the link goes silent during the handshake", async () => {
+    fakeOpenSsh();
+    mockConnections();
+    vi.stubEnv("TEST_CHECK_KEY", "cut");
+    const [result] = await runOnHosts(places(), [{ host: "box" }], ["do-work"], 5000, {
+      here: false,
+    });
+    expect(result).toMatchObject({ reachable: false, error: "Connection to box timed out" });
+  });
 
   it.each(["single", "slow", "failed"])("runs plain ssh for a %s lookup", async (kind) => {
     const calls = fakeOpenSsh();

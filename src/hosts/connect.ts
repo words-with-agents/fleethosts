@@ -46,7 +46,7 @@ const changedKey =
 
 type Run = (options: string[]) => Promise<ExecResult>;
 
-async function tryAddresses(ips: Set<string>, run: Run) {
+async function tryAddresses(name: string, ips: Set<string>, run: Run) {
   // The proxy command runs in a shell. Keep temporary paths out of its syntax.
   const transport = (record = "-") =>
     `ProxyCommand=${process.execPath} -e '${proxy}' %p ${record} ${[...ips].join(" ")}`;
@@ -74,7 +74,8 @@ async function tryAddresses(ips: Set<string>, run: Run) {
         "-o",
         transport(Buffer.from(winner).toString("base64")),
       ]);
-      const text = readFileSync(log, "utf8").slice(1);
+      // Behind a proxy command ssh knows no peer address, and calls it this.
+      const text = readFileSync(log, "utf8").slice(1).replaceAll("UNKNOWN port 65535", name);
       // A login banner goes before the reason SSH failed. On success keep command output last.
       result.stderr =
         result.code === 255 && !result.stdout ? result.stderr + text : text + result.stderr;
@@ -137,5 +138,5 @@ export async function directSsh(name: string, args: string[], deadline: number, 
     if (!version || address.includes("%")) return;
     ips.add(address);
   }
-  if (ips.size > 1) return tryAddresses(ips, run);
+  if (ips.size > 1) return tryAddresses(name, ips, run);
 }
