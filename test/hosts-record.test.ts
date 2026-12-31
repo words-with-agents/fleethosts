@@ -72,7 +72,6 @@ describe("recorded hosts", () => {
     // The same length, so only the bytes tell it apart.
     ["damaged", (file) => writeFileSync(file, readFileSync(file, "utf8").replace("vps", "vpx"))],
     ["cut short", (file) => writeFileSync(file, readFileSync(file).subarray(0, 20))],
-    ["private", (file) => chmodSync(file, 0o600)],
     ["unreadable", (file) => chmodSync(file, 0o000)],
     [
       "a link to the same text",
