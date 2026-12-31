@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exec, type ExecResult } from "../exec.ts";
+import type { nameLookup } from "./lookup.ts";
 
 // Only the byte stream goes to an IP. SSH checks the original name and port.
 const proxy = `
@@ -88,7 +89,13 @@ async function tryAddresses(ips: Set<string>, run: Run) {
   }
 }
 
-export async function directSsh(name: string, args: string[], deadline: number, run: Run) {
+export async function directSsh(
+  name: string,
+  args: string[],
+  deadline: number,
+  run: Run,
+  lookup: ReturnType<typeof nameLookup>,
+) {
   if (isIP(name) || !/^[a-zA-Z0-9_./+-]+$/.test(process.execPath)) return;
   // Match the exact command. Never replace a configured route or an IP-based check.
   const config = await exec("ssh", ["-G", ...args], {
@@ -111,27 +118,12 @@ export async function directSsh(name: string, args: string[], deadline: number, 
   )
     return;
   const family = /^addressfamily (inet6?)$/m.exec(stdout)?.[1];
-  // Killing a helper also stops getaddrinfo, which otherwise occupies the caller's thread pool.
   if (performance.now() >= deadline) return;
-  const lookup = await exec(
-    process.execPath,
-    [
-      "-e",
-      `
-    require("node:dns").lookup(process.argv[1], { all: true }, (error, answers) => {
-      if (error) process.exit(1);
-      for (const { address } of answers) console.log(address);
-    });
-  `,
-      "--",
-      name,
-    ],
-    { timeoutMs: Math.max(1, Math.min(500, deadline - performance.now())) },
-  );
-  if (lookup.code === null && !lookup.timedOut && !lookup.spawnError) return { run: lookup };
-  if (lookup.code !== 0 || lookup.truncated || lookup.timedOut) return;
+  const found = await lookup(name, Math.max(1, Math.min(500, deadline - performance.now())));
+  if (!Array.isArray(found))
+    return found.code === null && !found.spawnError ? { run: found } : undefined;
   const ips = new Set<string>();
-  for (const address of lookup.stdout.trim().split("\n")) {
+  for (const address of found) {
     const version = isIP(address);
     if (family && version !== (family === "inet" ? 4 : 6)) continue;
     if (!version || address.includes("%")) return;
